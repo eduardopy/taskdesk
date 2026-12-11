@@ -288,6 +288,40 @@ test('done-card to-dos are issues of the task\'s person: once each, ticked both 
   assert.equal(kept.card, undefined);
 });
 
+test('an unreadable card history keeps the existing board items', () => {
+  issues.watchTasks();
+  const task = store.createTask({ prompt: 'Trip', cwd: dir, model: 'm', owner: 'ann' } as Parameters<typeof store.createTask>[0]);
+  const card = store.addEvent(task.id, { kind: 'done', summary: 'Trip booked', links: [], todos: [{ text: 'Pack' }, { text: 'Pay deposit' }] });
+  const pack = issues.issueOfCard(task.id, 0)!;
+  const pay = issues.issueOfCard(task.id, 1)!;
+  issues.updateIssue(ann, pay.id, { priority: 1, notes: 'Pay on Friday' });
+  const linked = () => issues.listIssues('ann').issues
+    .filter((i) => i.card?.task === task.id)
+    .map(({ id, status, priority, notes, card }) => ({ id, status, priority, notes, card }));
+  const before = structuredClone(linked());
+  assert.equal(before.length, 2);
+
+  store.sweepEvents(0);
+  assert.equal(store.eventsLoaded(task.id), false);
+  const file = path.join(data, 'events', task.id + '.jsonl');
+  fs.renameSync(file, file + '.saved');
+  fs.mkdirSync(file); // EISDIR, as in storeevents.test.ts
+  try {
+    issues.syncCardTodos(task.id);
+    assert.deepEqual(linked(), before, 'a failed read keeps both card links and the manual edit');
+  } finally {
+    fs.rmdirSync(file);
+    fs.renameSync(file + '.saved', file);
+  }
+  issues.syncCardTodos(task.id);
+  assert.deepEqual(linked(), before, 'a healthy read keeps the original issue IDs');
+
+  store.patchEvent(task.id, card.id, { hidden: true });
+  assert.equal(issues.findIssue('ann', pack.id)!.status, 'canceled');
+  assert.equal(issues.findIssue('ann', pay.id)!.status, 'todo');
+  assert.equal(linked().length, 0, 'rewinding the only card detaches both issues');
+});
+
 const issueOnCard = (taskId: string, i: number) => (store.getEvents(taskId).findLast((e) => e.kind === 'done') as { todos?: { done?: boolean }[] } | undefined)?.todos?.[i];
 
 test('the Linear import: statuses, keys, labels, people by email; again only the new ones', () => {

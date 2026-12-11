@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { DATA_DIR, broadcast, getEvents, getTask, listTasks, onChange, patchEvent, type ChatEvent, type Task } from './store.ts';
+import { DATA_DIR, broadcast, eventsLoaded, getEvents, getTask, listTasks, onChange, patchEvent, type ChatEvent, type Task } from './store.ts';
 import { isMultiplayer, listPeople } from './people.ts';
 import { cleanDue, cleanGroupName, cleanRemind, nextColor, pastFires } from '../web/todos.ts';
 import { cleanLabel, groupKeyFor, ISSUE_STATUSES, type IssueStatus } from '../web/issues.ts';
@@ -766,8 +766,9 @@ export function issueOfCard(taskId: string, index: number): Issue | undefined {
 export function syncCardTodos(taskId: string): boolean {
   const task = getTask(taskId);
   if (!task || task.incognito) return false;
-  const f = load();
   const card = newestDone(taskId);
+  if (!eventsLoaded(taskId)) return false; // A failed history read leaves the existing card links alone.
+  const f = load();
   const todos = card?.todos ?? [];
   const mine = f.issues.filter((i) => i.card?.task === taskId);
   if (!todos.length && !mine.length) return false;

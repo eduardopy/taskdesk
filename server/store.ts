@@ -802,7 +802,7 @@ export function trimEventsTo(budget: number): number {
   trimEvents('', budget);
   return loadedSize;
 }
-/** Whether a task's event list is in memory now (tests). */
+/** Whether a task's event list is in memory. A failed read leaves it unloaded. */
 export const eventsLoaded = (taskId: string) => events.has(taskId);
 setInterval(() => sweepEvents(), 60_000).unref();
 
