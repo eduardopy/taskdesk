@@ -142,6 +142,39 @@ test('times and dates', () => {
   assert.equal(parseWhen('', NOW), null);
 });
 
+test('a duration, a calendar date with a clock, and a selected hour keep their meaning', () => {
+  const beforeSpring = Date.parse('2027-03-27T22:30:00Z'); // 23:30 in Berlin
+  const berlin = { timeZone: 'Europe/Berlin' };
+  const nine = Date.parse('2027-03-28T07:00:00Z');
+  for (const phrase of ['tomorrow 9am', '9am in one day', 'in one day at 9am', '+1d']) {
+    assert.equal(remindAtOf(phrase, beforeSpring, berlin), nine, phrase);
+  }
+  assert.equal(remindAtOf('1 day', beforeSpring, berlin), beforeSpring + 24 * H);
+  assert.equal(remindAtOf('+1.5d', beforeSpring, berlin), beforeSpring + 36 * H);
+  for (const phrase of ['1,5 Stunden', '1.5 hours']) {
+    assert.equal(remindAtOf(phrase, NOW), NOW + 1.5 * H);
+    assert.deepEqual(suggestWhen(phrase, NOW).map(row => row.at), [NOW + 1.5 * H]);
+  }
+  assert.deepEqual(suggestWhen('tomorrow 03', NOW).map(row => row.at), [d(2026, 11, 21, 3)]);
+  assert.deepEqual(suggestWhen('fri 3', NOW).map(row => row.at), [d(2026, 11, 27, 15), d(2026, 11, 27, 3)]);
+  assert.equal(remindAtOf('fri 3', NOW), d(2026, 11, 27, 3));
+  assert.deepEqual(suggestWhen('fri at 3', NOW).map(row => row.at), [d(2026, 11, 27, 15), d(2026, 11, 27, 3)]);
+  assert.equal(remindAtOf('3pm in 2 hours', NOW), null);
+  assert.equal(remindAtOf('9am in two days oops', NOW), null);
+  assert.equal(remindAtOf('tomorrow tonight', NOW, { clickedAt: NOW + H }), null);
+  assert.equal(remindAtOf('2026-12-24T24:00Z', NOW), Date.UTC(2026, 11, 25));
+  assert.equal(remindAtOf('tomorrow 14pm', NOW), null);
+});
+
+test('an explicit zone determines today and selects a future occurrence of a repeated hour', () => {
+  const la = { timeZone: 'America/Los_Angeles' };
+  const now = Date.parse('2026-12-11T21:30:00Z');
+  assert.equal(remindAtOf('today 20:00', now, la), Date.parse('2026-12-12T04:00:00Z'));
+  assert.equal(remindAtOf('today 20:00', now, { timeZone: 'Europe/Berlin' }), null);
+  assert.equal(remindAtOf('today 01:30', Date.parse('2027-11-07T08:45:00Z'), la), Date.parse('2027-11-07T09:30:00Z'));
+  assert.equal(remindAtOf('tomorrow 02:30', Date.parse('2027-03-13T20:00:00Z'), la), Date.parse('2027-03-14T10:30:00Z'));
+});
+
 test('autocomplete: short forms complete, unclear input lists every reading', () => {
   const labels = (q: string) => suggestWhen(q, NOW).map((s) => s.label);
   assert.deepEqual(suggestWhen('2d', NOW), [{ label: 'In 2 days', at: NOW + 48 * H }]);

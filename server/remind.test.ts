@@ -182,6 +182,54 @@ test("an option in words keeps the time the app read in the person's zone; relat
   assert.match(row.text, /Mon 2 Mar, 09:00/);
 });
 
+test("agent reminders use the person's zone for both card validation and saving", async (ctx) => {
+  const { getSettings, saveSettings } = await import('./settings.ts');
+  const originalZone = getSettings().timeZone;
+  ctx.after(() => { saveSettings({ timeZone: originalZone }); });
+  saveSettings({ timeZone: 'America/Los_Angeles' });
+  ctx.mock.method(Date, 'now', () => Date.parse('2026-12-11T21:30:00Z'));
+  const expected = Date.parse('2026-12-12T04:00:00Z');
+  const task = newTask();
+  const ask = await tools(task.id)('ask_user').handler({ question: 'When?', options: [
+    { label: 'This evening', kind: 'remind', at: '8pm this evening' },
+  ] });
+  assert.notEqual(ask.isError, true);
+  const ev = store.getEvents(task.id).find(e => e.kind === 'ask')!;
+  const picked = await callApi(LOCAL_CTX, 'POST', '/api/tasks/' + task.id + '/remind', { askId: ev.id, option: 0 });
+  assert.equal(picked.status, 200);
+  assert.equal(store.getTask(task.id)!.remindAt, expected);
+  const doneTask = newTask();
+  const done = await tools(doneTask.id)('report_done').handler({ summary: 'Ready', next_steps: [
+    { label: 'Review tonight', description: 'Review the result', kind: 'remind', at: 'today 20:00' },
+  ] });
+  assert.notEqual(done.isError, true);
+  assert.equal((await callApi(LOCAL_CTX, 'POST', '/api/tasks/' + doneTask.id + '/next', { index: 0 })).status, 200);
+  assert.equal(store.getTask(doneTask.id)!.remindAt, expected);
+  const row = store.getEvents(task.id).find(e => e.kind === 'activity' && e.act === 'remind') as { text: string };
+  assert.match(row.text, /20:00/);
+});
+
+test('calendar card shorthand honors the clicked date and durations count from the click', async (ctx) => {
+  const now = Date.parse('2027-03-27T22:30:00Z'); // 23:30 in Berlin on the eve of the clock change
+  ctx.mock.method(Date, 'now', () => now);
+  const t = newTask();
+  const ask = await tools(t.id)('ask_user').handler({ question: 'When?', options: [
+    { label: 'Next day', kind: 'remind', at: '+1d' },
+    { label: 'After 24 hours', kind: 'remind', at: '+24h' },
+  ] });
+  assert.notEqual(ask.isError, true);
+  const askId = store.getEvents(t.id).find(e => e.kind === 'ask')!.id;
+  const berlinNine = Date.parse('2027-03-28T07:00:00Z');
+  const californiaNine = Date.parse('2027-03-28T16:00:00Z');
+  assert.equal((resolveRemind(t, { askId, option: 0, tz: 'Europe/Berlin' }, now) as { until: number }).until, berlinNine);
+  assert.equal((resolveRemind(t, { askId, option: 1, until: californiaNine }, now) as { until: number }).until, now + 24 * H);
+  const picked = await callApi(LOCAL_CTX, 'POST', '/api/tasks/' + t.id + '/remind', {
+    askId, option: 0, until: californiaNine, tz: 'America/Los_Angeles',
+  });
+  assert.equal(picked.status, 200);
+  assert.equal(store.getTask(t.id)!.remindAt, californiaNine);
+});
+
 test("remindLabel: the app's time zone, else the server's", () => {
   const at = Date.parse('2099-03-02T17:00:00Z');
   assert.match(remindLabel(at, 'America/Los_Angeles'), /Mon 2 Mar, 09:00/);
