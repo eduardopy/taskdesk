@@ -55,28 +55,32 @@ const PARTS: Record<string, [number, number]> = {
 
 const lookup = (table: [RegExp, number][], word: string) => table.find(([re]) => re.test(word))?.[1];
 
-/** "9", "9:30", "9.30", "9am", "3 pm", "15:00", "15 uhr", "morning", "noon". Null when it is not a time. */
-function parseTime(t: string): [number, number] | null {
-  t = t.replace(/^(at|um|in the) /, '').trim();
-  if (PARTS[t]) return PARTS[t];
-  const m = t.match(/^(\d{1,2})(?:[:.](\d{2}))? ?(am|pm|a|p|uhr|h)?$/);
+type ClockTime = [number, number];
+type NamedDay = { day: Date; rest: string; calendar?: boolean; year?: boolean };
+
+function readClock(s: string) {
+  const m = s.match(/^(?:(?:at|um) )?(\d{1,2})(?:[:.](\d{2}))?(?: ?(am|pm|a|p|uhr|h))?(?= |$)/);
   if (!m) return null;
   let h = Number(m[1]);
   const min = Number(m[2] ?? 0);
+  if (h > 23 || min > 59) return null;
   const ap = m[3]?.[0];
   if (ap === 'p' && h < 12) h += 12;
   if (ap === 'a' && h === 12) h = 0;
-  return h < 24 && min < 60 ? [h, min] : null;
+  return {
+    hour: h,
+    minute: min,
+    inferHalfDay: !m[3] && !m[1].startsWith('0'),
+    bare: !m[2] && !m[3],
+    rest: s.slice(m[0].length).trimStart(),
+  };
 }
 
-/** A day at the start of `s` and what is left after it. `time` is the day's own default time (tonight = 18:00). */
-function parseDay(s: string, now: Date): { day: Date; rest: string; time?: [number, number]; calendar?: boolean; year?: boolean } | null {
+function parseDay(s: string, now: Date): NamedDay | null {
   const words = s.split(' ');
   const take = (n: number) => words.slice(n).join(' ');
   const [w0, w1 = '', w2 = ''] = words;
   if (w0 === 'today' || w0 === 'heute') return { day: now, rest: take(1) };
-  if (w0 === 'this' && PARTS[w1]) return { day: now, rest: w1 };
-  if (w0 === 'tonight') return { day: now, rest: take(1), time: [18, 0] };
   if (/^(tomorrow|tmrw|tmr|tom|morgen)$/.test(w0)) return { day: addDays(now, 1), rest: take(1) };
   if (w0 === 'übermorgen' || (w0 === 'day' && w1 === 'after' && w2 === 'tomorrow')) return { day: addDays(now, 2), rest: take(w0 === 'day' ? 3 : 1) };
   const isNext = w0 === 'next' || w0 === 'this' || w0 === 'nächsten' || w0 === 'nächste';
@@ -119,6 +123,42 @@ function dateRest(now: Date, month: number, date: number, rest: string[], year?:
   return { day, rest: rest.join(' '), calendar: true, year: y !== undefined };
 }
 
+/** Read a named day, a part of the day and a clock in the order supplied. Resolve defaults only after
+ * consuming the entire phrase, so an explicit clock wins and an evening can qualify a bare hour. */
+function wallPhrase(s: string, now: Date) {
+  let day: NamedDay | null = null;
+  let clock: ReturnType<typeof readClock> = null;
+  let part: ClockTime | undefined;
+  let anchoredToday = false;
+  let leadingBareHour = false;
+  while (s) {
+    const named: NamedDay | null = day ? null : parseDay(s.replace(/^(?:on|am) /, ''), now);
+    if (named) {
+      day = named;
+      s = named.rest;
+      continue;
+    }
+    const partText = !part && s.match(/^(?:(this|in the|at|um) )?(\S+)(?: |$)/);
+    if (partText && Object.hasOwn(PARTS, partText[2])) {
+      part = PARTS[partText[2]];
+      anchoredToday = partText[1] === 'this' || partText[2] === 'tonight';
+      s = s.slice(partText[0].length);
+      continue;
+    }
+    if (clock) return null;
+    clock = readClock(s);
+    if (!clock) return null;
+    leadingBareHour = !day && !part && clock.bare;
+    s = clock.rest;
+  }
+  // "3 tom" is unclear. "3pm tom" and "3 tomorrow afternoon" each provide the missing context.
+  if (leadingBareHour && day && !part) return null;
+  if (anchoredToday && day && day.day.toDateString() !== now.toDateString()) return null;
+  const time: ClockTime = clock ? [clock.hour, clock.minute] : (part ?? [9, 0]);
+  if (clock?.inferHalfDay && part && part[0] > 12 && time[0] < 12) time[0] += 12;
+  return { day, part, time, anchoredToday };
+}
+
 /** When the person means, as ms; null when it is not a time or it lies in the past. */
 export function parseWhen(text: string, nowMs = Date.now()): number | null {
   const s = text.trim().toLowerCase().replace(/[,]/g, ' ').replace(/\s+/g, ' ').replace(/^(in|on|am|at|um) /, '');
@@ -139,32 +179,22 @@ export function parseWhen(text: string, nowMs = Date.now()): number | null {
     if (rel[3]) {
       // A time after a day count: "2 days 9am", "1 week morning".
       if (unit === 'min' || unit === 'h' || unit === 's') return null;
-      const t = parseTime(rel[3]);
-      if (!t) return null;
-      d = at(d, ...t);
+      const phrase = wallPhrase(rel[3], now);
+      if (!phrase || phrase.day) return null;
+      if (phrase.anchoredToday && d.toDateString() !== now.toDateString()) return null;
+      d = at(d, ...phrase.time);
     }
     return d.getTime() > nowMs ? d.getTime() : null;
   }
 
-  const day = parseDay(s, now);
-  if (day) {
-    const t = day.rest ? parseTime(day.rest) : (day.time ?? [9, 0]);
-    if (!t) return null;
-    let d = at(day.day, ...t);
-    // A date without a year that has passed means next year ("24.12." in January is fine either way).
-    if (d.getTime() <= nowMs && day.calendar && !day.year) {
-      d = new Date(d);
-      d.setFullYear(d.getFullYear() + 1);
-    }
-    return d.getTime() > nowMs ? d.getTime() : null;
-  }
-
-  // Only a time: today, or tomorrow when it has passed ("14:00", "3pm", "morning").
-  const t = parseTime(s);
-  if (t) {
-    const d = at(now, ...t).getTime();
-    return d > nowMs ? d : tomorrowAt(now, ...t).getTime();
-  }
+  const phrase = wallPhrase(s, now);
+  if (!phrase) return null;
+  const { day, time, anchoredToday } = phrase;
+  const d = at(day?.day ?? now, ...time);
+  if (d.getTime() > nowMs) return d.getTime();
+  if (anchoredToday) return null;
+  if (!day) return tomorrowAt(now, ...time).getTime();
+  if (day.calendar && !day.year) return d.setFullYear(d.getFullYear() + 1);
   return null;
 }
 
@@ -252,8 +282,15 @@ export function suggestWhen(text: string, nowMs = Date.now(), max = 8): Suggesti
   const m = s.match(/^(.*?) ?(\d{1,2})$/);
   if (m && m[1] && Number(m[2]) <= 12) {
     const words = m[1].split(' ');
-    const days = vocabulary(now).filter((v) => !/ (morning|afternoon|evening)$/.test(v) && matches(words, v));
-    for (const d of days.length ? days : []) timeVariants(d, Number(m[2])).forEach(([l, t]) => add(l, t));
+    for (const name of vocabulary(now).filter(v => matches(words, v))) {
+      if (wallPhrase(name.toLowerCase(), now)?.part) {
+        if (words.length < name.split(' ').length) continue;
+        const label = name + ' ' + m[2];
+        add(label, parseWhen(label, nowMs));
+      } else {
+        timeVariants(name, Number(m[2])).forEach(([label, time]) => add(label, time));
+      }
+    }
   }
 
   // 3. Phrases that start like the text: "tom" → Tomorrow, Tomorrow morning, …
