@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { parseWhen, suggestWhen } from './when.ts';
+import { parseWhen, remindAtOf, suggestWhen } from './when.ts';
 
 // Friday 20 Nov 2026, 12:08 local time.
 const NOW = new Date(2026, 10, 20, 12, 8).getTime();
@@ -118,6 +118,35 @@ test('a part of the day and an explicit time: the time wins over the part', () =
   // A time without a part keeps today's reading: "3" is 03:00, "evening at 3am" stays AM.
   assert.equal(parseWhen('tomorrow 3', NOW), d(2026, 11, 21, 3));
   assert.equal(parseWhen('tomorrow evening at 3am', NOW), d(2026, 11, 21, 3));
+});
+
+test('the picker and reminder cards read the same evening clock on each kind of day', () => {
+  const early = d(2026, 11, 20, 7);
+  const cases: [string, number][] = [
+    ['this evening at 8', d(2026, 11, 20, 20)],
+    ['tonight at 8', d(2026, 11, 20, 20)],
+    ['this afternoon at 3', d(2026, 11, 20, 15)],
+    ['evening at 8', d(2026, 11, 20, 20)],
+    ['tomorrow evening at 8', d(2026, 11, 21, 20)],
+    ['mon evening at 7:30', d(2026, 11, 23, 19, 30)],
+    ['2 days evening at 8', d(2026, 11, 22, 20)],
+    ['dec 24 evening at 8', d(2026, 12, 24, 20)],
+    ['this evening at 8am', d(2026, 11, 20, 8)],
+    ['this evening at 08:00', d(2026, 11, 20, 8)],
+    ['tomorrow evening at 08:30', d(2026, 11, 21, 8, 30)],
+    ['morgen abend um 8', d(2026, 11, 21, 20)],
+  ];
+  for (const [phrase, expected] of cases) {
+    assert.deepEqual(suggestWhen(phrase, early).map((row) => row.at), [expected], phrase);
+    assert.equal(remindAtOf(phrase, early), expected, phrase);
+  }
+  const late = d(2026, 11, 20, 21);
+  assert.equal(parseWhen('tonight at 8', late), null);
+  assert.equal(parseWhen('evening at 8', late), d(2026, 11, 21, 20));
+  for (const phrase of ['this evening at 08:00', 'this evening at 8:60', 'tomorrow evening at 8 oops']) {
+    assert.deepEqual(suggestWhen(phrase, NOW), [], phrase);
+    assert.equal(remindAtOf(phrase, NOW), null, phrase);
+  }
 });
 
 test('times and dates', () => {
