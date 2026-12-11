@@ -132,6 +132,20 @@ test('schedule and unschedule leave older jobs alone when the cron matches more 
   assert.deepEqual(store.getTask(t.id)!.workflow!.jobs, jobs);
 });
 
+test('cancelling one job with different cron spacing renews the warning about the remaining schedule', async () => {
+  const t = task('Two recurring jobs');
+  const own = tools(t.id);
+  await own.schedule({ cron: '0 9 * * *', prompt: 'First job', title: 'First' });
+  const report = () => own.report_done({ summary: 'Finished' });
+  assert.match((await report()).content[0].text, /still has an active recurring job/);
+
+  await own.schedule({ cron: '0 12 * * *', prompt: 'Second job', title: 'Second' });
+  const cancelled = await own.unschedule({ cron: '0  12 * * *' });
+  assert.ok(!cancelled.isError, cancelled.content[0].text);
+  assert.deepEqual(store.getTask(t.id)!.workflow!.jobs.map((job) => job.cron), ['0 9 * * *']);
+  assert.match((await report()).content[0].text, /still has an active recurring job/);
+});
+
 test('undo (restore) leaves its own row: Archive then Undo shows Unarchived (undo)', async () => {
   const t = task('Undo me');
   const own = tools(t.id);

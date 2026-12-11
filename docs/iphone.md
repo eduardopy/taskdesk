@@ -1,6 +1,6 @@
 # The iPhone and iPad app: build it with your own Apple team
 
-The app is in a public beta on TestFlight: install TestFlight on the iPhone and open https://testflight.apple.com/join/5MjGPRa6. Its first
+Get the app from the [App Store](https://apps.apple.com/app/id6838464799) (Taskdesk: AI Agents), or try the newest builds in the [beta on TestFlight](https://testflight.apple.com/join/5MjGPRa6). Its first
 screen has Try the demo (sample tasks, nothing leaves the phone) next to the pairing. Paired with your own Taskdesk, it
 gets push notifications through the Taskdesk push relay. They are end-to-end encrypted: the relay and Apple only see
 "A task needs you", and the app decrypts the real text on the phone ([push-relay/README.md](../push-relay/README.md);

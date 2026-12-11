@@ -52,8 +52,32 @@ test('a service restart keeps Chrome, its tab and the page state', { skip, timeo
   const c1 = await m1.caller();
   const { targetId } = await c1.cdp.call<{ targetId: string }>('Target.createTarget', { url: pageUrl });
   const { sessionId } = await c1.cdp.call<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
-  await new Promise((r) => setTimeout(r, 800));
-  await c1.cdp.call('Runtime.evaluate', { expression: 'sessionStorage.setItem("code", "481516")' }, sessionId);
+  const deadline = Date.now() + 10_000;
+  let loaded = false;
+  while (Date.now() < deadline) {
+    try {
+      const check = await c1.cdp.call<{ result?: { value?: boolean } }>(
+        'Runtime.evaluate',
+        { expression: `location.href === ${JSON.stringify(pageUrl)} && document.readyState === 'complete'`, returnByValue: true },
+        sessionId,
+      );
+      if (check.result?.value === true) {
+        loaded = true;
+        break;
+      }
+    } catch {
+      // navigation still in flight
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(loaded, true, 'page finished loading');
+  const set = await c1.cdp.call<{ result?: { value?: string }; exceptionDetails?: unknown }>(
+    'Runtime.evaluate',
+    { expression: 'sessionStorage.setItem("code", "481516"); sessionStorage.getItem("code")', returnByValue: true },
+    sessionId,
+  );
+  assert.equal(set.exceptionDetails, undefined, 'sessionStorage.setItem succeeded');
+  assert.equal(set.result?.value, '481516', 'page state set');
   const pid = host.browsers.get('kept')!.proc!.pid;
   // An answer still on its way when the service goes: it must not reach the next connection.
   void c1.cdp.call('Runtime.evaluate', { expression: 'new Promise(r => setTimeout(() => r(1), 1500))', awaitPromise: true }, sessionId).catch(() => {});

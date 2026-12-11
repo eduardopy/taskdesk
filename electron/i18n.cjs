@@ -278,6 +278,9 @@ const DE = {
   '443/tcp (network and certificate)': '443/tcp (Netzwerk und Zertifikat)',
   '3478/udp (direct connections)': '3478/udp (direkte Verbindungen)',
   'What the server logged': 'Was der Server protokolliert hat',
+  'Copy for my agent': 'Für meinen Agenten kopieren',
+  'Copy the problem as a prompt for Claude Code or Codex (A)': 'Das Problem als Prompt für Claude Code oder Codex kopieren (A)',
+  'Copied': 'Kopiert',
   'User data for your new server': 'User Data für deinen neuen Server',
   'Paste it into the user data (or “initialization script”, “cloud-init”) field when you create the machine. Most providers take the cloud-config; use the script where only a shell script fits.':
     'Füge sie beim Erstellen der Maschine in das Feld für User Data (oder „Initialisierungsskript“, „cloud-init“) ein. Die meisten Anbieter nehmen die cloud-config; nimm das Skript, wo nur ein Shell-Skript passt.',

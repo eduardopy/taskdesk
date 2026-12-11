@@ -36,6 +36,7 @@ const oauthListen = require('./oauthcallback.cjs');
 const joinhandover = require('./joinhandover.cjs');
 const setupClaim = require('./setupclaim.cjs');
 const setupPageMod = require('./setuppage.cjs');
+const setupPrompt = require('./setupprompt.cjs');
 const setupWatch = require('./setupwatch.cjs');
 const cloudCreate = require('./cloudcreate.cjs');
 const createFlowMod = require('./createflow.cjs');
@@ -581,6 +582,11 @@ ipcMain.handle('create:open', (e, preset) => {
 });
 // The window lost the server (web/App.tsx's bottom bar): is this computer offline, or only the server? netcheck.cjs.
 ipcMain.handle('net:check', (e) => (fromTaskdesk(e) ? netReport(true) : null));
+// SSH over the Taskdesk network: the local loopback forward the running mesh helper opened for port 22, or null.
+ipcMain.handle('mesh:ssh', (e) => {
+  if (!fromTaskdesk(e) || !MESH || !meshNode?.ssh) return null;
+  return { addr: meshNode.ssh, host: mesh.serverName(MESH.target), command: mesh.sshCommand(meshNode.ssh) };
+});
 // The page's language (web/i18n.ts, at start and on every change): the menus and dialogs follow it.
 ipcMain.on('app:lang', (e, lang) => {
   if (!fromTaskdesk(e)) return;
@@ -641,6 +647,29 @@ ipcMain.handle('speech:apple-test', (e, wav) => {
   if (!fromTaskdesk(e)) throw new Error('not allowed');
   if (!dict || !(wav instanceof ArrayBuffer) || wav.byteLength > 30 * 1024 * 1024) throw new Error('no recording');
   return dict.appleTest(Buffer.from(wav));
+});
+
+ipcMain.handle('speech:apple-live-start', async (e) => {
+  if (!fromTaskdesk(e)) throw new Error('not allowed');
+  if (!dict?.appleLiveStart) return null;
+  const sender = e.sender;
+  return dict.appleLiveStart((id, text) => {
+    if (!sender.isDestroyed()) sender.send('speech:apple-live-text', { id, text });
+  });
+});
+
+ipcMain.on('speech:apple-live-chunk', (e, id, pcm) => {
+  if (!fromTaskdesk(e) || !dict?.appleLiveChunk || typeof id !== 'number') return;
+  if (!(pcm instanceof ArrayBuffer) && !ArrayBuffer.isView(pcm)) return;
+  const buf = ArrayBuffer.isView(pcm) ? Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength) : Buffer.from(pcm);
+  if (buf.length > 2 * 1024 * 1024) return;
+  dict.appleLiveChunk(id, buf);
+});
+
+ipcMain.handle('speech:apple-live-stop', async (e, id) => {
+  if (!fromTaskdesk(e)) throw new Error('not allowed');
+  await dict?.appleLiveStop?.(typeof id === 'number' ? id : undefined);
+  return true;
 });
 
 ipcMain.handle('speech:mics', (e, order) => {
@@ -738,7 +767,9 @@ function scheduleRetry(reason) {
       const up = verifyLocalOwner() && (await fetch(`${URL}/api/version`, { headers: { 'x-taskdesk': '1' }, cache: 'no-store', signal: AbortSignal.timeout(1000) }).then((r) => r.ok, () => false));
       if (up && retryTimer) {
         stopWatchStart();
-        retryNow();
+        // Not a fresh start (that is for the person's Retry, network back, wake): the attempts keep counting, so a
+        // window whose loads keep failing while the service answers leaves the calm start page and shows Retry (#1422).
+        retryNow({ keepAttempts: true });
       }
     }, connect.START_WATCH_MS);
   }
@@ -822,6 +853,7 @@ function ensureMesh() {
         target: MESH.target,
         state: mesh.stateDir(app.getPath('userData'), MESH.control),
         port,
+        sshListen: '127.0.0.1:0',
         log: (l) => console.log('[mesh]', l),
       });
       node.child.on('exit', (code) => {
@@ -832,7 +864,7 @@ function ensureMesh() {
       // Up only after the quit began: it ends with the app.
       if (quitting()) return void node.stop();
       meshNode = node;
-      console.log(`[mesh] up: ${mesh.serverName(MESH.target)} as ${node.ip || '?'} on ${node.listen}`);
+      console.log(`[mesh] up: ${mesh.serverName(MESH.target)} as ${node.ip || '?'} on ${node.listen}${node.ssh ? ` (ssh ${node.ssh})` : ''}`);
       if (MAC) mesh.writeLive(MESH_LIVE, { url: URL, secret: node.secret });
       if (!meshHooked) {
         meshHooked = true;
@@ -870,13 +902,19 @@ let joining = false;
 async function joinServer(code) {
   if (!win || joining) return;
   let j;
+  // The app had a server to go back to (File › Change Server…, or a join link while the server's page was open): the
+  // page that says why a join failed keeps Cancel (and Esc), which loads that server again (#1112).
+  const back = changingServer || !showingOffline;
   const fail = (err, value = '') => {
     joining = false;
     if (process.env.TASKDESK_SMOKE === '1') {
-      console.log(`[smoke] join failed: ${err?.message || err}`);
+      // The CI check (scripts/mesh-desktop-check.sh) asks whether the connection of before is still up.
+      const kept = MESH ? `; the connection of before ${meshNode && meshNode.child.exitCode === null ? 'is still up' : 'is down'}` : '';
+      console.log(`[smoke] join failed: ${err?.message || err}${kept}`);
       return void app.exit(1);
     }
-    showOffline({ ...connect.pageState({ url: URL, reason: { kind: 'noservice' }, mac: MAC, selfService: SELF_SERVICE, ask: true }), body: String(err?.message || err), server: value });
+    changingServer = back;
+    showOffline({ ...connect.pageState({ url: URL, reason: { kind: 'noservice' }, mac: MAC, selfService: SELF_SERVICE, ask: true, changing: back }), body: String(err?.message || err), server: value });
   };
   try {
     j = mesh.parseJoin(code);
@@ -897,9 +935,10 @@ async function joinServer(code) {
     // below finds it and it cannot take the port and folder in the middle of the join.
     if (same) await meshStarting?.catch(() => {});
     const prev = same ? MESH.port : null;
+    // The join's own helper takes a port of its own: the running helper of this network keeps its port and stays up
+    // until the join worked. A used or expired code, no network: the person's connection goes on as it was (#1112;
+    // ending it before the join left the app without a connection until it started again).
     const port = await mesh.freePort(prev || mesh.randomPort());
-    // The running helper of the same network holds the state folder: end it first (its logout below needs the folder).
-    if (same) await stopMeshAndWait();
     // A join code always makes a new node, in a fresh folder: the old node's keys there would make the helper ignore
     // the key and stay the old node, as the person it joined as before (#1112). The old folder stays until it worked.
     state = mesh.stateDir(app.getPath('userData'), j.control);
@@ -937,6 +976,8 @@ async function joinServer(code) {
       } catch {}
       await Promise.race([ended, new Promise((r) => setTimeout(r, 2000))]);
     }
+    // The join worked: now the running helper of the same network ends (its logout below needs its folder).
+    if (same) await stopMeshAndWait();
     // The node this computer had on that network (an earlier join, maybe as another person) leaves it, and the new
     // node's folder takes its place. A failed logout does not stop the join: the server then lists the old node.
     if (mesh.hasNode(state)) {
@@ -947,7 +988,8 @@ async function joinServer(code) {
     state = null;
     // A server this app created (Create my server): keep where it is (provider, id; never a token) for "Delete this server".
     const cloud = readSetup()?.cloud;
-    server.writeMesh(SERVER_FILE, { control: j.control, target: j.target, port, cloud });
+    // The same network keeps its proxy port (the page's own storage belongs to its address; free again now).
+    server.writeMesh(SERVER_FILE, { control: j.control, target: j.target, port: prev || port, cloud });
     // Joined and kept in server.json: only now it leaves the list of created servers that wait for a join.
     const kept = server.readCloud(SERVER_FILE);
     if (cloud && kept && kept.provider === cloud.provider && String(kept.id) === String(cloud.id)) createdServers.remove(cloud.provider, cloud.id);
@@ -972,13 +1014,15 @@ async function joinServer(code) {
 }
 
 async function load() {
-  if (!win || loading) return;
+  // A join shows its own pages; the connection of before stays up meanwhile but is not loaded over them.
+  if (!win || loading || joining) return;
   loading = true;
   changingServer = false;
   clearTimeout(retryTimer);
   retryTimer = null;
   stopWatchStart();
   let status = null;
+  let answered = false;
   try {
     await withTimeout(ensureMesh(), connect.MESH_WAIT_MS);
     if (!verifyLocalOwner()) throw new Error('Local service is not ready');
@@ -989,11 +1033,18 @@ async function load() {
     }
     if (!win) return;
     if (!verifyLocalOwner()) throw new Error('Local service is not ready');
+    answered = true;
     await withTimeout(win.loadURL(meshNode ? mesh.firstPage(URL, meshNode.secret) : URL), connect.loadTimeout(attempt), () => win?.webContents.stop());
     attempt = 0;
     showingOffline = false;
     void checkServiceVersion();
-  } catch {
+  } catch (err) {
+    // The service answered the app but the window's own load failed: after a service swap (#1422) Chromium kept a dead
+    // connection to it and every load hung. Drop the window's connections, so the next try opens fresh ones.
+    if (answered) {
+      console.log(`[window] the service answers but the page did not load (${err?.message || err}): new connections`);
+      await session.defaultSession.closeAllConnections().catch(() => {});
+    }
     const reason = connect.reasonOf({ url: URL, online: net.isOnline(), status, mesh: !!MESH });
     // A server elsewhere: look whether the internet itself is gone (netcheck.cjs), so the page says which.
     if (connect.wantsNetCheck(reason, !!MESH)) reason.net = await netReport().catch(() => null);
@@ -1027,9 +1078,9 @@ async function checkServiceVersion() {
 }
 
 /** Try now (Retry button, network back, wake): only while the app waits for the service. */
-function retryNow() {
+function retryNow({ keepAttempts = false } = {}) {
   if (!win || !connect.mayRetry({ loading, waiting: !!retryTimer, changing: changingServer })) return;
-  attempt = Math.min(attempt, 1);
+  if (!keepAttempts) attempt = Math.min(attempt, 1);
   void load();
 }
 
@@ -1090,6 +1141,8 @@ function createWindow() {
     // A private task starts only through the IPC call below (from the app's own top page): a link in any frame (a mail
     // in the Inbox, an agent's message) could otherwise start a session with its own prompt on this computer.
     if (url.startsWith('taskdesk://private-task?')) { console.log('[private] ignored a private-task link (only the app starts one)'); return { action: 'deny' }; }
+    const shareId = URL ? mesh.parseShareUrl(url, URL) : null;
+    if (shareId) { openShareWindow(shareId); return { action: 'deny' }; }
     openInBrowser(url);
     return { action: 'deny' };
   });
@@ -1758,6 +1811,27 @@ app.on('open-url', (e, url) => {
 // Mac: the app's Info.plist). A join code asks once, then joins (joinServer); any other
 // link brings Taskdesk forward. A link that comes before the window waits for it.
 let pendingLink = null;
+const hookedSharePartitions = new Set();
+function openShareWindow(shareId) {
+  if (!URL) return;
+  const partition = `share:${shareId}`;
+  const shareUrl = mesh.shareOrigin(URL, shareId);
+  const shareWin = new BrowserWindow({
+    width: 1120,
+    height: 780,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, partition },
+  });
+  // On the Taskdesk network, attach X-Taskdesk-Net ONLY for this share's own origin (`<id>.share.localhost:<port>`),
+  // never for Taskdesk's main origin (`ORIGIN`), so the share page cannot reach Taskdesk's API or WebSocket.
+  if (MESH && shareUrl && !hookedSharePartitions.has(partition)) {
+    hookedSharePartitions.add(partition);
+    shareWin.webContents.session.webRequest.onBeforeSendHeaders((d, cb) =>
+      cb({ requestHeaders: mesh.withSecret(d.requestHeaders, d.url, shareUrl, meshNode?.secret) }),
+    );
+  }
+  void shareWin.loadURL(shareUrl ? `${shareUrl}/` : `${URL.replace(/\/$/, '')}/s/${shareId}/`);
+}
+
 async function openProtocol(url) {
   if (!url) return;
   console.log('[link]', url.split('?')[0]);
@@ -1775,6 +1849,12 @@ async function openProtocol(url) {
     } catch (err) {
       return void openSetup(null, { error: String(err?.message || err) });
     }
+  }
+  // taskdesk://share/<id>: open a network-only share link in its own isolated origin and session partition (#1240).
+  const shareMatch = /^taskdesk:\/\/share\/([a-f0-9]{12,32})\/?$/i.exec(url.trim());
+  if (shareMatch && URL) {
+    openShareWindow(shareMatch[1].toLowerCase());
+    return;
   }
   if (!mesh.looksLikeJoin(url)) return;
   // A link can come from anywhere (a web page, a mail): switching the app's server needs the person's own yes.
@@ -1827,6 +1907,8 @@ function keepServiceLoaded() {
   }
   const domain = `gui/${process.getuid()}`;
   execFile('launchctl', ['print', `${domain}/${SERVICE_LABEL}`], (missing, out) => {
+    // The app swaps the job right now (localservice.cjs): a second bootstrap meanwhile fails with EIO (#1422).
+    if (missing && local?.busy?.()) return;
     if (missing) {
       execFile('launchctl', ['bootstrap', domain, SERVICE_PLIST], (err) => {
         console.log('[service]', err ? `could not load: ${err.message}` : 'loaded again');
@@ -1922,7 +2004,7 @@ function renderSetup() {
     return;
   }
   if (setupShown && win.webContents.getURL().startsWith('data:')) {
-    win.webContents.executeJavaScript(`window.tdSetup && window.tdSetup(${JSON.stringify(setupModel)})`).catch(() => {});
+    win.webContents.executeJavaScript(`window.tdSetup && window.tdSetup(${JSON.stringify(setupPageMod.pageModel(setupModel))})`).catch(() => {});
     return;
   }
   setupShown = true;
@@ -2058,7 +2140,8 @@ function setupAction({ action, params }) {
   if (action === 'copy') {
     const what = params.get('what');
     const m = setupModel || {};
-    const text = what === 'cloud' ? m.cloud : what === 'bash' ? m.bash : what === 'watch' ? m.watchUrl : what === 'code' ? m.view?.join?.code : '';
+    // agent: "Copy for my agent", the problem as a prompt (setupprompt.cjs, the tour's words; #1333).
+    const text = what === 'cloud' ? m.cloud : what === 'bash' ? m.bash : what === 'watch' ? m.watchUrl : what === 'code' ? m.view?.join?.code : what === 'agent' ? setupPrompt.agentPrompt(m.view) : '';
     if (text) clipboard.writeText(text);
     return;
   }
@@ -2249,7 +2332,18 @@ if (process.env.TASKDESK_SMOKE === '1') {
       clearInterval(check);
       clearTimeout(fail);
       const title = await win.webContents.executeJavaScript('document.title').catch(() => '');
-      console.log(`[smoke] ok: ${process.platform}, ${app.getVersion()}, page drawn (${drawn} chars, ${onStart ? 'start page' : `service${MESH ? ' over the Taskdesk network' : ''}`}, "${title}")`);
+      const shown = appVersion.readShown(app);
+      const pageVersion = onStart
+        ? ''
+        : await win.webContents
+            .executeJavaScript('window.taskdeskApp && window.taskdeskApp.appVersion ? window.taskdeskApp.appVersion().then((v) => (v && v.label) || "") : ""')
+            .catch(() => '');
+      if (wantService && pageVersion && pageVersion !== shown.label) {
+        console.log(`[smoke] version mismatch: page "${pageVersion}", app "${shown.label}"`);
+        app.exit(1);
+        return;
+      }
+      console.log(`[smoke] ok: ${process.platform}, ${app.getVersion()}, page drawn (${drawn} chars, ${onStart ? 'start page' : `service${MESH ? ' over the Taskdesk network' : ''}`}, "${title}")${pageVersion ? `, version "${pageVersion}"` : ''}`);
       app.exit(0);
     }, 500);
   });

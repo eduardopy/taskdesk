@@ -83,7 +83,7 @@
   "None yet": "Noch keine",
   "Add {name}": "{name} hinzufügen",
   "Protected accounts": "Geschützte Konten",
-  "Taskdesk on the server has no sign-in set up for protected accounts yet.": "Taskdesk auf dem Server hat noch keine Anmeldung für geschützte Konten eingerichtet.",
+  "Taskdesk on the server has no sign-in set up for protected accounts yet. An admin can add a Google client in Taskdesk › Connectors.": "Taskdesk auf dem Server hat noch keine Anmeldung für geschützte Konten eingerichtet. Eine Admin-Person kann unter Taskdesk › Connectors einen Google-Client hinzufügen.",
   "Each one is a connector like the others, with all its tools. The sign-in stays on this phone, behind {biometry}; every task needs your approval here first.": "Jedes ist ein Konnektor wie die anderen, mit all seinen Werkzeugen. Die Anmeldung bleibt auf diesem Handy, hinter {biometry}; jede Aufgabe braucht zuerst hier deine Freigabe.",
   "Earlier": "Früher",
   "Protected": "Geschützt",

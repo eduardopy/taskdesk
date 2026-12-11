@@ -5,7 +5,8 @@
 #   2. starts again from its saved state and opens the server's page over the network, as the person who joined,
 #   3. refuses the same code a second time with a sentence the person understands,
 #   4. joins again with another person's code (File › Change Server…, #1112): the old node logs out, the new one comes up
-#      in a fresh folder, and after a start again the server sees the second person.
+#      in a fresh folder, and after a start again the server sees the second person,
+#   5. refuses that used code again while connected, and keeps the connection it had (#1112).
 #
 #   scripts/mesh-desktop-check.sh <the app's executable>     (needs Go, HEADSCALE_BIN or headscale, a screen: xvfb-run)
 set -euo pipefail
@@ -59,5 +60,11 @@ for j in "$WORK/a/.config/Taskdesk/mesh"/*.join; do [ -e "$j" ] && fail "the joi
 run "$WORK/a"
 [ "$STATUS" = 0 ] && grep -q '^\[smoke\] ok: .*service over the Taskdesk network, "Taskdesk bob@taskdesk.invalid"' "$WORK/out" || fail "the server's page as bob"
 grep -q 'from bob@taskdesk.invalid (host taskdesk.mesh.internal)' "$WORK/net.log" || fail "the server did not see bob"
+
+echo "5. A used code while connected: the connection stays"
+run "$WORK/a" TASKDESK_JOIN="$BOB"
+[ "$STATUS" != 0 ] && grep -q '^\[smoke\] join failed: The join code is used up or expired.*; the connection of before is still up' "$WORK/out" || fail "a used code cut the connection"
+run "$WORK/a"
+[ "$STATUS" = 0 ] && grep -q '^\[smoke\] ok: .*service over the Taskdesk network, "Taskdesk bob@taskdesk.invalid"' "$WORK/out" || fail "the server's page as bob after the failed join"
 
 echo "The desktop app joins the Taskdesk network and opens the server over it."

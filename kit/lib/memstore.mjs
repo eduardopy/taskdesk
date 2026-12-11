@@ -44,6 +44,13 @@ export const slugOf = (s) =>
     .slice(0, 60)
     .replace(/-+$/, '')
 
+/** A note's name: its slug, or for text with no Latin letter or digit (Bengali, Japanese, …) `note-` and a short
+ *  hash of that text, so saving the same text again updates the same note. */
+const noteName = (s) => {
+  const t = String(s ?? '').trim()
+  return slugOf(t) || (t ? `note-${crypto.createHash('sha1').update(t).digest('hex').slice(0, 8)}` : '')
+}
+
 // ---------- one note ----------
 
 /** Frontmatter + body → { meta, body }. Reads Claude Code's notes too (type at the top or under metadata). */
@@ -264,7 +271,8 @@ export class Store {
     if (Buffer.byteLength(text) > LIMITS.body) throw new Error(`the note is longer than ${LIMITS.body} bytes: keep one fact per note`)
     const secret = secretIn(`${description}\n${text}`)
     if (secret) throw new Error(`the note seems to hold ${secret}. Secrets never go into memory: keep them in the password manager or the key store and note only where they are`)
-    const name = slugOf(input.name || description)
+    const from = input.name || description
+    const name = noteName(from)
     if (!name) throw new Error('name is required')
     const existing = this.get(name)
     const all = this.notes()
@@ -288,7 +296,8 @@ export class Store {
     const lines = this.indexLines()
     const f = `${name}.md`
     if (input.title || !lines.has(f)) {
-      const line = indexLine({ ...meta, file: f, title: input.title })
+      // A hashed name says nothing: the index line keeps the words it came from.
+      const line = indexLine({ ...meta, file: f, title: input.title || (slugOf(from) ? undefined : oneLine(from).slice(0, 80)) })
       const idx = this.indexText()
       const next = lines.has(f) ? idx.replace(lines.get(f), line) : `${idx.replace(/\n*$/, idx ? '\n' : '')}${line}\n`
       writeAtomic(path.join(this.dir, INDEX), next)

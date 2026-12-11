@@ -15,6 +15,8 @@ import type { Readable, Writable } from 'node:stream';
 /** What Acp needs of the agent's process: a ChildProcess, or a RelayChild (relaychild.ts) when agy runs under the relay. */
 export type AcpChild = EventEmitter & { stdin: Writable | null; stdout: Readable | null; stderr?: Readable | null };
 
+export type AcpPromptResult = { stopReason?: string; usage?: { totalTokens?: unknown } };
+
 /** Where install-agy.sh puts the pinned CLI: root-owned, so agy's own updater cannot replace it. */
 export const AGY_SYSTEM = '/usr/local/bin/agy';
 

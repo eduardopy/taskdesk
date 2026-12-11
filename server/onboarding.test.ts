@@ -141,3 +141,24 @@ test('the Passwords setup step: an agent turns the Passwords feature on before s
   assert.equal(r.status, 200);
   assert.equal(getSettings(null).features.passwords, true);
 });
+
+test('computer use (#1373): with the permissions screen next, only that screen turns it on; its Skip installs nothing', () => {
+  const fx = ob.computerEffect;
+  // A Mac's own service: the yes only answers the question (nothing saved, so the desktop app installs nothing yet).
+  assert.deepEqual(fx('computer', 'done', { value: 'on', permissions: true }), { item: 'unskip' });
+  // The permissions screen's Next (or its Install/Allow) is the yes that turns it on.
+  assert.deepEqual(fx('access', 'done', { permissions: true }), { computerUse: true, item: 'unskip' });
+  // Its Skip: not now. Computer use off (no install, no daemon, no macOS prompt), the checklist item Later.
+  assert.deepEqual(fx('access', 'skip', { permissions: true }), { computerUse: false, item: 'skip' });
+  assert.deepEqual(fx('access', 'skip', { permissions: true, current: false }), { computerUse: false, item: 'skip' });
+  // Already on (the tour again from ⌘K, Cua Driver set up before): Skip leaves it on.
+  assert.deepEqual(fx('access', 'skip', { permissions: true, current: true }), { item: 'skip' });
+  // A no, or Not now, on the question: off and declined, wherever.
+  assert.deepEqual(fx('computer', 'done', { value: 'off', permissions: true }), { computerUse: false, item: 'decline' });
+  assert.deepEqual(fx('computer', 'skip', { permissions: true }), { computerUse: false, item: 'decline' });
+  assert.equal(fx('computer', 'done', { value: 'maybe', permissions: true }), null);
+  // A server (no permissions screen for the person's computer): the yes turns it on at once, as before; 'access' does nothing.
+  assert.deepEqual(fx('computer', 'done', { value: 'on', permissions: false }), { computerUse: true, item: 'unskip' });
+  assert.deepEqual(fx('access', 'skip', { permissions: false }), {});
+  assert.deepEqual(fx('access', 'done', { permissions: false }), {});
+});

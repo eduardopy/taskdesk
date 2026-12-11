@@ -63,3 +63,37 @@ test('fullContext: off by default, each person their own', () => {
   settings.saveSettings({ fullContext: false }, 'ana');
   assert.equal(settings.getSettings('ana').fullContext, false);
 });
+
+test('doneWindow: 14 days by default, each person their own, unknown values fall back (#1465)', () => {
+  assert.equal(settings.getSettings('ana').doneWindow, '14d');
+  settings.saveSettings({ doneWindow: '1d' }, 'ana');
+  assert.equal(settings.getSettings('ana').doneWindow, '1d');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'people', 'ana', 'settings.json'), 'utf8')).doneWindow, '1d');
+  const back = settings.adoptSettings({ doneWindow: '3 weeks' }, 'ana');
+  assert.equal(back.doneWindow, '14d');
+});
+
+test('captchaOnComputer: on by default, each person their own', () => {
+  assert.equal(settings.getSettings('ana').captchaOnComputer, true);
+  settings.saveSettings({ captchaOnComputer: false }, 'ana');
+  assert.equal(settings.getSettings('ana').captchaOnComputer, false);
+  settings.saveSettings({ captchaOnComputer: true }, 'ana');
+  assert.equal(settings.getSettings('ana').captchaOnComputer, true);
+});
+
+test('the time zone report updates only the caller’s time zone', async () => {
+  const { callApi } = await import('./tools.ts');
+  const route = '/api/settings/time-zone';
+  const caller = { person: 'ana', actor: { kind: 'person', person: 'ana' } } as const;
+  const report = { timeZone: 'Europe/Berlin' };
+  const serverZone = settings.getSettings(null).timeZone;
+  assert.deepEqual(await callApi(caller, 'POST', route, report), { status: 200, body: report });
+  assert.equal((await callApi(caller, 'POST', route, { timeZone: 'Invalid/Zone' })).status, 400);
+  assert.equal((await callApi(caller, 'POST', route, { timeZone: 'UTC', name: 'Changed' })).status, 400);
+  const agent = { person: 'ana', actor: { kind: 'agent', person: 'ana', taskId: 'test-task' } } as const;
+  assert.equal((await callApi(agent, 'POST', route, { timeZone: 'Asia/Tokyo' })).status, 403);
+  assert.equal(settings.getSettings('ana').timeZone, report.timeZone);
+  assert.equal(settings.getSettings(null).timeZone, serverZone);
+  assert.equal((await callApi(caller, 'POST', '/api/settings', { timeZone: 'Asia/Tokyo' })).status, 200);
+  assert.equal(settings.getSettings('ana').timeZone, 'Asia/Tokyo');
+});

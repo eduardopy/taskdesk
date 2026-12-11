@@ -1,9 +1,12 @@
-// A list reordered by dragging (the AI models page's provider list: the order Automatic tries the subscriptions in).
-// A mouse lifts an item after a few pixels, a finger after a long press; the others slide aside and the numbers follow
-// live. Or move the focused item with ⌥↑ ⌥↓ (⌥← ⌥→ too). `auto`: the order is live (Most room left), not draggable.
-// Plain pointer events; prefers-reduced-motion turns the sliding off. Rules in suborder.ts (tested).
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+// The subscription order on the Models page (SubscriptionOrder.tsx, compact): one chip per subscription, in the order
+// Automatic tries them. "Your order": drag a chip (a mouse at once, a finger after a long press) and the others slide
+// aside, the numbers follow live (the grip shows on every chip); or focus a chip and move it with ⌥↑ ⌥↓ (or ⌥← ⌥→). The chips stand in a vertical list, all as wide as the widest. "Most room left": the live order, not
+// draggable. Plain pointer events; prefers-reduced-motion turns the sliding off. Rules in suborder.ts (tested).
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { logoKey, type ProviderStatus } from "./api.ts";
 import { I } from "./icons.tsx";
+import { Logo } from "./Logo.tsx";
+import { useT } from "./i18n.ts";
 import { dropIndex, moveTo } from "./suborder.ts";
 
 type Box = { x: number; y: number; w: number; h: number };
@@ -25,21 +28,8 @@ const LONG_PRESS = 350;
 const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const boxOf = (el: HTMLElement): Box => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
 
-/** The number of a place in the list; it turns into a grip on hover or focus while the list can be dragged. */
-export function RankMark({ n, auto }: { n: number; auto: boolean }) {
-  return (
-    <span className="drank">
-      <span className="drank-num">{n}</span>
-      {!auto && (
-        <span className="drank-grip">
-          <I.grip />
-        </span>
-      )}
-    </span>
-  );
-}
-
-export function DragList({ ids, auto, onOrder, label, className = "", render }: { ids: string[]; auto: boolean; onOrder: (ids: string[]) => void; label: string; className?: string; render: (id: string, place: number) => ReactNode }) {
+export function SubChips({ ids, auto, providers, room, onOrder }: { ids: string[]; auto: boolean; providers: ProviderStatus[]; room?: (id: string) => number | null; onOrder: (ids: string[]) => void }) {
+  const tr = useT();
   const list = useRef<HTMLOListElement>(null);
   const drag = useRef<Drag | null>(null);
   const [preview, setPreview] = useState<{ id: string; order: string[] } | null>(null);
@@ -83,7 +73,7 @@ export function DragList({ ids, auto, onOrder, label, className = "", render }: 
     before.current.clear();
     follow();
     if (refocus.current) {
-      chips().find((x) => x.dataset.id === refocus.current)?.querySelector<HTMLElement>("button, [tabindex]")?.focus();
+      chips().find((x) => x.dataset.id === refocus.current)?.focus();
       refocus.current = null;
     }
   }, [shown.join()]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -116,10 +106,6 @@ export function DragList({ ids, auto, onOrder, label, className = "", render }: 
     unlisten.current = null;
     const li = chips().find((x) => x.dataset.id === d.id);
     if (!d.started) return;
-    // The click that ends a drag is not a click on the item (it would select it).
-    const swallow = (ev: MouseEvent) => (ev.stopPropagation(), ev.preventDefault());
-    window.addEventListener("click", swallow, true);
-    setTimeout(() => window.removeEventListener("click", swallow, true), 0);
     if (li) {
       // Settle into its slot: from where the pointer left it to its place.
       li.style.transition = reduced() ? "none" : "";
@@ -188,21 +174,38 @@ export function DragList({ ids, auto, onOrder, label, className = "", render }: 
     onOrder(order);
   };
 
+  const tip = auto ? tr("Automatic order: the one with the most usage left goes first") : tr("Drag to reorder · ⌥↑ ⌥↓");
   return (
-    <ol ref={list} role="none" className={`dlist ${className} ${auto ? "auto" : ""} ${preview ? "dragging" : ""}`} aria-label={label}>
-      {shown.map((id, i) => (
-        <li
-          key={id}
-          role="none"
-          data-id={id}
-          className={`dlist-item ${preview?.id === id ? "lifted" : ""}`}
-          onPointerDown={(e) => down(e, id, ids.indexOf(id))}
-          onContextMenu={(e) => drag.current?.touch && e.preventDefault()}
-          onKeyDown={(e) => key(e, ids.indexOf(id), id)}
-        >
-          {render(id, i + 1)}
-        </li>
-      ))}
+    <ol ref={list} className={`msubs ${auto ? "auto" : ""} ${preview ? "dragging" : ""}`} aria-label={tr("Your subscriptions")}>
+      {shown.map((id, i) => {
+        const p = providers.find((x) => x.id === id);
+        const name = id === "claude" ? "Claude" : (p?.name ?? id);
+        const left = auto ? room?.(id) : null;
+        return (
+          <li
+            key={id}
+            data-id={id}
+            className={`msub ${preview?.id === id ? "lifted" : ""}`}
+            tabIndex={auto ? -1 : 0}
+            aria-label={`${i + 1}. ${name}${auto ? "" : ` · ${tr("Drag to reorder · ⌥↑ ⌥↓")}`}`}
+            data-tip={left != null ? `${tip} · ${tr("{n} % left", { n: left })}` : tip}
+            onPointerDown={(e) => down(e, id, ids.indexOf(id))}
+            onContextMenu={(e) => drag.current?.touch && e.preventDefault()}
+            onKeyDown={(e) => key(e, ids.indexOf(id), id)}
+          >
+            <span className="msub-n">
+              {!auto && (
+                <span className="msub-grip">
+                  <I.grip />
+                </span>
+              )}
+              <span className="msub-num">{i + 1}</span>
+            </span>
+            <Logo kind={p ? logoKey(p) : "claude"} size={14} />
+            <span className="msub-name">{name}</span>
+          </li>
+        );
+      })}
     </ol>
   );
 }

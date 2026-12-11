@@ -69,8 +69,8 @@ final class VoiceNote: ObservableObject {
     }
 }
 
-/// The mic in place of the send button: tap to start recording. With `send`, the second tap (now ↑) sends the voice
-/// message; without it, the second tap (a red ■) stops, and the text goes into the box to read and edit first.
+/// The mic in place of the send button: tap to start recording. Without `send`, the second tap (a red ■) stops, and
+/// the text goes into the box to read and edit first (DictationJobs); with it, the second tap (now ↑) sends at once.
 struct VoiceMicButton: View {
     @ObservedObject var voice: VoiceNote
     @ObservedObject var dictation: Dictation
@@ -194,19 +194,11 @@ private struct LockPill: View {
 struct VoiceRecordingBar: View {
     @ObservedObject var voice: VoiceNote
     @ObservedObject var dictation: Dictation
-    /// Where Send sends the recording at once: the I-beam that turns it into text in the box instead (the old way).
-    var edit: (() -> Void)? = nil
+    /// ✓ at the pill's end: stop; the speech is transcribed and cleaned up and comes into the box to edit.
+    var done: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !dictation.live.isEmpty {
-                Text(dictation.live)
-                    .font(.footnote).foregroundStyle(Palette.inkMuted)
-                    .lineLimit(3).truncationMode(.head)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 4)
-                    .transition(.opacity)
-            }
             if voice.phase == .locked {
                 locked.transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
             } else { holding }
@@ -228,36 +220,38 @@ struct VoiceRecordingBar: View {
         .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 1))
     }
 
-    /// Hands-free: bin, time and live waveform; with `edit` an I-beam at the end to get the text into the box first.
+    /// Hands-free, one pill: × deletes the recording, red dot and time, the live waveform, and ✓ (with `done`) puts the
+    /// text into the box to edit.
     private var locked: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 dictation.cancel()
                 withAnimation { voice.reset() }
             } label: {
-                Image(systemName: "trash").font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.danger)
+                Image(systemName: "xmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.inkMuted)
                     .frame(width: 34, height: 34)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel(tr("Delete recording"))
             RecordClock(started: voice.started)
             LiveWaveform(live: voice.live)
-            if let edit {
+            if let done {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    edit()
+                    done()
                 } label: {
-                    Image(systemName: "character.cursor.ibeam").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.inkMuted)
-                        .frame(width: 30, height: 30)
-                        .background(Palette.surfaceHover, in: Circle())
+                    Image(systemName: "checkmark").font(.system(size: 15, weight: .bold)).foregroundStyle(Palette.onInk)
+                        .frame(width: Composer.knob - 6, height: Composer.knob - 6)
+                        .background(Palette.ink, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(tr("Edit as text"))
-                .accessibilityHint(tr("Stops the recording and puts the text into the box, to edit before sending"))
+                .accessibilityLabel(tr("Done"))
+                .accessibilityHint(tr("Stops the recording; the text comes into the box to edit"))
             }
         }
         .frame(height: Composer.row)
-        .padding(.leading, 2).padding(.trailing, 6)
+        .padding(.leading, 2).padding(.trailing, 3)
         .background(Palette.surface, in: Capsule())
         .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 1))
     }
@@ -330,10 +324,13 @@ struct VoiceObserving<Content: View>: View {
     let dictation: Dictation
     @ViewBuilder var content: () -> Content
     @State private var state: Dictation.State = .idle
+    @State private var live = ""
 
     var body: some View {
-        let _ = state
-        content().onReceive(dictation.$state.removeDuplicates()) { state = $0 }
+        let _ = (state, live)
+        content()
+            .onReceive(dictation.$state.removeDuplicates()) { state = $0 }
+            .onReceive(dictation.$live.removeDuplicates()) { live = $0 }
     }
 }
 
@@ -395,7 +392,9 @@ struct VoiceBubble: View {
     var body: some View {
         let look = Self.look(voice)
         VStack(alignment: .leading, spacing: 6) {
-            header
+            // Dictated text sent before it was ready: looks like a voice message while it is written down, then it is a
+            // plain message.
+            if voice.asText != true || pending { header }
             switch look.note {
             case .transcribing:
                 if !text.isEmpty { words(text) }
@@ -411,7 +410,7 @@ struct VoiceBubble: View {
                 note(tr("Stopped · not sent to the agent"), icon: "stop.circle")
             case .failed:
                 if !text.isEmpty { words(text) }
-                note(tr("Could not transcribe. The agent got the recording."), icon: "exclamationmark.triangle")
+                note(voice.asText == true ? tr("Could not transcribe") : tr("Could not transcribe. The agent got the recording."), icon: "exclamationmark.triangle")
             case .text:
                 words(text.isEmpty ? voice.text ?? "" : text)
             }
@@ -429,7 +428,7 @@ struct VoiceBubble: View {
             }
         }
         .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 10)
-        .frame(minWidth: 172, alignment: .leading)
+        .frame(minWidth: voice.asText == true && !pending ? 0 : 172, alignment: .leading)
         .background(fill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .animation(.easeOut(duration: 0.25), value: voice.state)
     }

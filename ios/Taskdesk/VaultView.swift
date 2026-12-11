@@ -77,7 +77,7 @@ struct VaultView: View {
                     }
                 } header: { Text(tr("Protected accounts")) } footer: {
                     Text(page.providers.isEmpty
-                        ? tr("Taskdesk on the server has no sign-in set up for protected accounts yet.")
+                        ? tr("Taskdesk on the server has no sign-in set up for protected accounts yet. An admin can add a Google client in Taskdesk › Connectors.")
                         : tr("Each one is a connector like the others, with all its tools. The sign-in stays on this phone, behind {biometry}; every task needs your approval here first.", ["biometry": Biometry.name]))
                 }
                 let past = page.grants.filter { $0.state != "pending" && $0.state != "active" }.prefix(10)

@@ -103,6 +103,8 @@ class MainActivity : ComponentActivity() {
                 val segment by store.segment.collectAsState()
                 val open by store.openTask.collectAsState()
                 val events by store.events.collectAsState()
+                val chatLoaded by store.chatLoaded.collectAsState()
+                val chatLoadError by store.chatLoadError.collectAsState()
                 val sending by store.sending.collectAsState()
                 val toast by store.toast.collectAsState()
                 val folders by store.folders.collectAsState()
@@ -344,6 +346,9 @@ class MainActivity : ComponentActivity() {
                             val chat: @Composable () -> Unit = {
                                 ChatScreen(
                                     tasks.firstOrNull { it.id == id }, events, sending, error,
+                                    chatLoaded = chatLoaded,
+                                    loadError = chatLoadError,
+                                    onRetryLoad = store::reloadChat,
                                     sharedIn = sharedInto?.takeIf { it.first == id }?.second,
                                     onSharedTaken = { store.sharedInto.value = null },
                                     cards = cardActions(id) { u -> liveUrl = u.orEmpty() },
@@ -356,7 +361,10 @@ class MainActivity : ComponentActivity() {
                                         androidx.compose.runtime.LaunchedEffect(id) { store.loadBots() }
                                         tasks.firstOrNull { it.id == id }?.let { t ->
                                             dev.taskdesk.mobile.ui.BotSheet(t, bots.firstOrNull { it.id == id }, offline,
-                                                run = { name, body, done -> store.botAction(id, name, body, done) }, onDismiss = close)
+                                                run = { name, body, done -> store.botAction(id, name, body, done) }, onDismiss = close,
+                                                // The demo has people for its Bots (Demo.kt), so their sheets show the shared rows too.
+                                                bots = bots, shared = me?.multiplayer == true || (pairing?.isDemo == true && people.isNotEmpty()), me = me?.person, people = people,
+                                                flash = { text -> store.toast.value = Store.Toast(text) })
                                         }
                                     },
                                     nameOf = { pid -> PeopleRules.name(pid, people) },
@@ -514,6 +522,7 @@ class MainActivity : ComponentActivity() {
         archive = { store.archive(id) },
         openUrl = { url -> LinkOpening.open(this, url) },
         openBrowser = openBrowser,
+        answer = store::answer,
     )
 
     /** Ctrl shortcuts reach the screen before any text field (Ctrl+Enter is the reply box's own, Composer.kt). */
@@ -581,10 +590,13 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, if (ok) tr("Connected.") else tr("Not a connection link of a Taskdesk on your tailnet."), Toast.LENGTH_LONG).show()
         }
         // A Taskdesk network join code (Settings › Taskdesk network › Add a phone): the pairing screen shows the progress.
+        // Show the error in the pairing screen (or in-app ToastBar when already paired) instead of a system Toast,
+        // which Android truncates after two lines (#1358).
         if (data != null && data.startsWith("taskdesk://join")) {
             if (!store.pair(data)) {
-                val msg = if (Pairing.isComputerJoin(data)) Pairing.computerCodeHint() else tr("Not a Taskdesk network join code.")
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                val msg = Pairing.joinLinkError(data)
+                if (store.pairing.value == null) store.joinError.value = msg
+                else store.toast.value = Store.Toast(msg)
             }
         }
         // A connector's sign-in page is done (server googlesignin.ts / oauthcallback: taskdesk://logins?connectorLogin=…&ok=1

@@ -4,6 +4,7 @@
 // Agents get 403; no key value shows in an API answer.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { until } from './testuntil.ts';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -68,14 +69,6 @@ after(() => {
   server.close();
   ci.setKitRunner(null);
 });
-const until = async (fn: () => boolean, what: string, ms = 8_000) => {
-  const end = Date.now() + ms;
-  while (!fn()) {
-    if (Date.now() > end) throw new Error(`timed out: ${what}`);
-    await new Promise((r) => setTimeout(r, 25));
-  }
-};
-
 const here = (o: Partial<import('./computerimport.ts').HereState> = {}): import('./computerimport.ts').HereState => ({ platform: 'mac', model: { ready: true, which: ['Claude'] }, github: null, vaults: [], memory: true, ...o });
 
 test('the scan: lines to what was found; only export files of a password manager', () => {
@@ -279,9 +272,9 @@ test('a person imports from their Linux desktop; an agent cannot; no key in an a
   const a = computer.createAgent({ server: `ws+unix://${sock}:`, platform: 'linux', host: 'anns-linux', home, WebSocketImpl: WebSocket, confirm: async (q: unknown) => (asked.push(q), true) });
   agents.push(a);
   a.start();
-  await until(() => a.status().state === 'waiting-for-ok', 'pending');
+  await until('pending', () => a.status().state === 'waiting-for-ok');
   mc.answerPairing('ann', true, 'nLinux');
-  await until(() => a.status().state === 'connected', 'connected');
+  await until('connected', () => a.status().state === 'connected');
 
   const st = await call(ann, 'GET', '/api/import-computer');
   assert.equal(st.status, 200);

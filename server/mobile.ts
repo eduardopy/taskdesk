@@ -238,6 +238,9 @@ export function slimEvents(list: ChatEvent[]) {
 const TASK_ACTIONS = new Set(['reply', 'react', 'send-now', 'cancel-queued', 'explain', 'next', 'todo', 'archive', 'unarchive', 'stop', 'resume', 'start-now', 'compact', 'clear', 'remind', 'unremind', 'place', 'card-command',
   // A Bot from the phone (docs/bots.md): its settings and End Bot, a rename, and its routines (pause, resume, run now).
   'bot', 'rename', 'pause-job', 'resume-job', 'run-job',
+  // Take a Bot over that its owner offered to the person, or say no (handover.ts checks it is their own click; the
+  // phone's bearer token is the person's, never an agent's).
+  'take-bot',
   // The model of a task (the Android app's model picker; the route checks the provider, as on the web).
   'model',
   // Priority on or off (pinned at the top, a pop-up and a time-sensitive push for its cards).
@@ -286,12 +289,13 @@ export function allowed(method: string, parts: string[]): boolean {
   // its env file, so there the call stays off the phone.
   if (parts[1] === 'providers' && parts.length === 4 && parts[3] === 'key') return method === 'POST' && (!isServer() || isMultiplayer());
   // Dictation: the same whisper.cpp transcription and AI clean-up as on the Mac.
-  // Voice messages: the recording, transcribed after it was sent (voice.ts).
-  if (parts[1] === 'voice') return method === 'POST' && parts.length === 2;
-  if (parts[1] === 'dictate') return method === 'POST' && (parts.length === 2 || (parts.length === 3 && parts[2] === 'cleanup'));
+  // Voice messages: the recording, transcribed after it was sent (voice.ts); its text for the reply box (dictation).
+  if (parts[1] === 'voice') return (method === 'POST' && parts.length === 2) || (method === 'GET' && parts.length === 4 && parts[3] === 'text');
+  // GET: the person's dictation status with their languages (Apple Speech on the phone needs one).
+  if (parts[1] === 'dictate') return (method === 'POST' || (method === 'GET' && parts.length === 2)) && (parts.length === 2 || (parts.length === 3 && parts[2] === 'cleanup'));
   if (parts[1] === 'tasks' && parts.length === 2) return method === 'POST';
-  // The person's own "Working as its own chip"; every other setting stays on the Mac.
-  if (parts[1] === 'settings' && parts.length === 3 && (parts[2] === 'working-chip' || parts[2] === 'voice' || parts[2] === 'bug-offers' || parts[2] === 'language')) return method === 'POST';
+  // The phone can write specific personal settings through their dedicated routes.
+  if (parts[1] === 'settings' && parts.length === 3 && (parts[2] === 'working-chip' || parts[2] === 'voice' || parts[2] === 'bug-offers' || parts[2] === 'language' || parts[2] === 'time-zone')) return method === 'POST';
   // Settings › Care (routes/care.ts, docs/care.md): the status and the person's own care settings.
   if (parts[1] === 'care') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && parts[2] === 'settings' && method === 'POST');
   // Bug reports to the Taskdesk team (routes/reports.ts): the list, a preview, sending, an offered report.

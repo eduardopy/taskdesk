@@ -4,6 +4,8 @@ What changed for the person who uses Taskdesk. Versions follow [semantic version
 
 ## Unreleased
 
+## 0.4.0 (2026-12-11)
+
 - Protected Google accounts added with writing can now use Apps Script (read, change and run a script project) and Gmail filters. Add the account again on the phone with writing (Settings › Protected) so Google asks for the new permissions; these tools always ask for an approval with writing, also when they only read. Read-only accounts stay as they are. Running a script still needs every permission the script itself uses. Self-hosted: enable the Apps Script API in your Google Cloud project.
 - Scheduled tasks run at your time, not the server's: "Every day 9:00" is 9:00 where you are, also across daylight saving time, and Scheduled's "Next" shows that time. A schedule keeps the time zone it was set up in; older ones follow your app's time zone. After a Repeat's first run, Scheduled shows it as the last run.
 - Your own GitHub App: Settings › GitHub (new) shows your GitHub sign-in and lets you use a GitHub App of your own instead of Taskdesk Agents, with its slug and client ID (device flow, no secret); `taskdesk github app set` does the same in a terminal. Recommended when you host Taskdesk yourself: the owner of an app sees where it is installed. Changing the app signs you out of GitHub, so sign in again. How to register one: docs/github-app.md.

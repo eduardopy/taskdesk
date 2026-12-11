@@ -252,6 +252,10 @@ if [ "$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)" -gt 0 ]; then ok "swap $(
 echo "Updates, limits, reboots, backups"
 mm="$(systemctl show taskdesk -p MemoryMax --value 2>/dev/null)"
 if [ -n "$mm" ] && [ "$mm" != infinity ]; then ok "taskdesk.service MemoryMax $((mm / 1024 / 1024 / 1024)) GB"; else warn "taskdesk.service has no memory ceiling (limits.sh)"; fi
+bm="$(systemctl show taskdesk-browser -p MemoryMax --value 2>/dev/null)"
+if [ -n "$bm" ] && [ "$bm" != infinity ]; then ok "taskdesk-browser.service MemoryMax $((bm / 1024 / 1024 / 1024)) GB"; elif systemctl cat taskdesk-browser >/dev/null 2>&1; then warn "the server browser has no memory ceiling (limits.sh)"; fi
+op="$(systemctl show taskdesk-browser -p OOMPolicy --value 2>/dev/null)"
+[ -z "$op" ] || [ "$op" = continue ] || warn "taskdesk-browser.service OOMPolicy is $op: one out-of-memory kill ends every Chrome (update-server.sh installs the new unit)"
 if [ -f "$DATA/people.json" ]; then
   if [ -f "$UNITDIR/taskdesk-agents.slice" ]; then ok "the agents' units go into taskdesk-agents.slice"; else warn "the agents' td-* units have no memory ceiling (limits.sh)"; fi
 fi

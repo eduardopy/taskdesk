@@ -118,6 +118,93 @@ object Previews {
 }
 
 /**
+ * Which of a task's pages the person has not opened yet on this phone (#1413): the agent's newest page, until it is
+ * opened (the chat's "Open preview" row, the Preview button, a link or beside the chat). Kept on this device per task
+ * as the time of the newest page opened; pages from before this app version count as seen (`since`), so old tasks do
+ * not all light up at once. The iPhone does the same (ios/Taskdesk/Previews.swift `PreviewSeen`). Pure parts tested in PreviewsTest.
+ */
+object PreviewSeen {
+    /** The newest page when it is newer than the one opened last (and than `since`), else null. */
+    fun unseen(previews: List<dev.taskdesk.mobile.api.TaskItem.PreviewRef>, seen: Double?, since: Double): dev.taskdesk.mobile.api.TaskItem.PreviewRef? {
+        val p = previews.firstOrNull() ?: return null
+        return if (p.at > maxOf(seen ?: 0.0, since)) p else null
+    }
+
+    private fun prefs(ctx: android.content.Context) = ctx.applicationContext.getSharedPreferences("previewSeen", 0)
+
+    /** When this phone first tracked previews (set once). */
+    fun since(ctx: android.content.Context): Double {
+        val pr = prefs(ctx)
+        if (pr.contains("since")) return pr.getLong("since", 0L).toDouble()
+        val now = System.currentTimeMillis()
+        pr.edit().putLong("since", now).apply()
+        return now.toDouble()
+    }
+
+    fun seen(ctx: android.content.Context, task: String): Double? = prefs(ctx).let { if (it.contains("t.$task")) it.getLong("t.$task", 0L).toDouble() else null }
+
+    /** A page of the task was opened: its time counts as seen (never back to an older one). */
+    fun mark(ctx: android.content.Context, task: String, at: Double) {
+        if (at <= (seen(ctx, task) ?: 0.0)) return
+        prefs(ctx).edit().putLong("t.$task", at.toLong()).apply()
+    }
+}
+
+/**
+ * A link tapped in the chat or on a card (#1413). A path on the server (`/home/…/index.html`, `file://…`, `~/…`) does
+ * not open on the phone: when it is one of the task's previews (same path, the folder's index.html, else the same file
+ * name) that preview opens, else a short note says so ([NOTE]). Anything else goes the usual way. The iPhone does the
+ * same (ios/Taskdesk/Previews.swift `PreviewTap`). Tested in PreviewsTest.
+ */
+object PreviewTap {
+    sealed interface Result {
+        data class Open(val preview: dev.taskdesk.mobile.api.TaskItem.PreviewRef) : Result
+        data object ServerFile : Result
+        data object Other : Result
+    }
+
+    const val NOTE = "This file is on the server; ask the agent to open it in the preview."
+
+    fun of(raw: String, previews: List<dev.taskdesk.mobile.api.TaskItem.PreviewRef>): Result {
+        val s = raw.trim()
+        // A link to one of the task's own pages (`/preview/<token>/…`).
+        if (s.startsWith("/preview/")) return previews.firstOrNull { it.url == s }?.let { Result.Open(it) } ?: Result.Other
+        val path = serverPath(s) ?: return Result.Other
+        return match(path, previews)?.let { Result.Open(it) } ?: Result.ServerFile
+    }
+
+    /** The path a link names on the server, or null for anything else (a web page, mailto:, a relative link). */
+    fun serverPath(s: String): String? {
+        var p = when {
+            s.lowercase().startsWith("file://") -> s.substring(7).let { if (it.lowercase().startsWith("localhost/")) it.substring(9) else it }
+            s.startsWith("~/") || (s.startsWith("/") && !s.startsWith("//")) -> s
+            else -> return null
+        }
+        p = runCatching { java.net.URLDecoder.decode(p.replace("+", "%2B"), "UTF-8") }.getOrDefault(p)
+        return if (p.length > 1) p else null
+    }
+
+    /** The task's page for a server path: the same file, a folder's index.html, else the same file name (newest first). */
+    fun match(path: String, previews: List<dev.taskdesk.mobile.api.TaskItem.PreviewRef>): dev.taskdesk.mobile.api.TaskItem.PreviewRef? {
+        fun trim(s: String) = if (s.length > 1 && s.endsWith("/")) s.dropLast(1) else s
+        val want = trim(path)
+        // `~/x` from the agent: the same file as `/home/<user>/x` on the server.
+        fun same(a: String, b: String) = a == b || (b.startsWith("~/") && a.endsWith(b.substring(1)))
+        previews.firstOrNull { p -> p.path?.let { same(trim(it), want) } ?: false }?.let { return it }
+        previews.firstOrNull { p -> p.path?.let { same(trim(it) + "/index.html", want) } ?: false }?.let { return it }
+        val name = base(want)
+        if (name.isEmpty()) return null
+        return previews.firstOrNull { p ->
+            (p.path != null && base(trim(p.path)) == name) ||
+                (p.url.startsWith("/preview/") && runCatching { java.net.URLDecoder.decode(base(trim(p.url)).replace("+", "%2B"), "UTF-8") }.getOrNull() == name) ||
+                p.label.trim() == name
+        }
+    }
+
+    private fun base(s: String) = s.split('/').lastOrNull { it.isNotEmpty() }.orEmpty()
+}
+
+/**
  * Elements the person picked in the desktop app's preview (web/picker.ts `pickBlock`): the block the agent reads after
  * the person's text. The chat shows a short list instead (web/Chat.tsx `PickedList`). A port of `splitPicks`, tested
  * against web/picker.cases.json (PicksTest), like the iPhone.

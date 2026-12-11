@@ -23,6 +23,8 @@ set +a
 export RESTIC_PASSWORD_FILE RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/var/cache/restic}"
 EXCLUDES="${BACKUP_EXCLUDES:-/etc/taskdesk/backup-excludes}"
 TAG="${BACKUP_TAG:-taskdesk}"
+SECRETS_DIR="${TASKDESK_SECRETS_DIR:-/srv/taskdesk/secrets}"
+LAST_OK="${BACKUP_LAST_OK:-/var/lib/taskdesk-backup.last-ok}"
 [ -n "${RESTIC_REPOSITORY:-}" ] || { echo "RESTIC_REPOSITORY is empty in $ENV" >&2; exit 78; }
 repo_exists() { restic cat config >/dev/null 2>&1; }
 
@@ -32,10 +34,15 @@ case "$cmd" in
   init) if repo_exists; then echo "repository exists"; else restic init; fi ;;
   run)
     repo_exists || { echo "No repository yet: taskdesk-backup init" >&2; exit 1; }
-    # shellcheck disable=SC2086  # a list of paths
-    restic backup --one-file-system --exclude-caches --exclude-file "$EXCLUDES" --tag "$TAG" \
-      ${BACKUP_PATHS:-/srv/taskdesk/data /etc/taskdesk /home}
-    date -Is >/var/lib/taskdesk-backup.last-ok
+    if [ -n "${BACKUP_PATHS:-}" ]; then
+      # shellcheck disable=SC2086  # a list of paths
+      set -- $BACKUP_PATHS
+    else
+      set -- /srv/taskdesk/data /etc/taskdesk /home
+      [ -d "$SECRETS_DIR" ] && set -- "$@" "$SECRETS_DIR"
+    fi
+    restic backup --one-file-system --exclude-caches --exclude-file "$EXCLUDES" --tag "$TAG" "$@"
+    date -Is >"$LAST_OK"
     # With an object lock on the bucket (BACKUP_LOCK_DAYS): keep every snapshot younger than the lock (forget never
     # touches a locked one) and prune only whole unused packs, no repack. The backup counts as done even if cleaning
     # up fails.

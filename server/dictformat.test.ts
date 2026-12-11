@@ -1,0 +1,41 @@
+// Spoken punctuation in code and snippets (dictformat.ts).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { AMBIGUOUS_MARKS, applySnippets, spokenMarks } from './dictformat.ts';
+
+test('spokenMarks: new lines and paragraphs, with a capital after them', () => {
+  assert.equal(spokenMarks('Hallo Alex neuer Absatz danke für die Mail'), 'Hallo Alex\n\nDanke für die Mail');
+  assert.equal(spokenMarks('erste Zeile, neue Zeile. zweite Zeile'), 'erste Zeile\nZweite Zeile');
+  assert.equal(spokenMarks('Dear Sam new paragraph thanks'), 'Dear Sam\n\nThanks');
+});
+
+test('spokenMarks: marks that cannot mean anything else', () => {
+  assert.equal(spokenMarks('Kommst du morgen Fragezeichen'), 'Kommst du morgen?');
+  assert.equal(spokenMarks('Kommst du morgen Fragezeichen ich hoffe es Ausrufezeichen'), 'Kommst du morgen? Ich hoffe es!');
+  assert.equal(spokenMarks('Wichtig Doppelpunkt alles fertig'), 'Wichtig: alles fertig');
+  assert.equal(spokenMarks('das Projekt Klammer auf Taskdesk Klammer zu läuft'), 'das Projekt (Taskdesk) läuft');
+  assert.equal(spokenMarks('er sagte Anführungszeichen unten ja Anführungszeichen oben'), 'er sagte „ja“');
+});
+
+test('spokenMarks: leaves ordinary text and ambiguous words alone', () => {
+  assert.equal(spokenMarks('Das ist ein wichtiger Punkt, Komma inklusive.'), 'Das ist ein wichtiger Punkt, Komma inklusive.');
+  assert.equal(spokenMarks('Die Zeilen sind neu'), 'Die Zeilen sind neu');
+  assert.ok(AMBIGUOUS_MARKS.test('ich komme Komma aber spät'));
+  assert.ok(!AMBIGUOUS_MARKS.test('ich komme aber spät'));
+});
+
+test('applySnippets: a dictation that is only the cue becomes the text', () => {
+  const s = [{ cue: 'mein Kalenderlink', text: 'https://cal.example/me' }];
+  assert.deepEqual(applySnippets('Mein Kalenderlink.', s), { text: 'https://cal.example/me', used: ['mein Kalenderlink'] });
+  assert.deepEqual(applySnippets('mein-Kalenderlink', s).text, 'https://cal.example/me');
+});
+
+test('applySnippets: a cue inside a sentence, longest first, whole words only', () => {
+  const s = [
+    { cue: 'meine Adresse', text: 'Musterstr. 1' },
+    { cue: 'meine Adresse lang', text: 'Musterstr. 1, 10115 Berlin' },
+  ];
+  assert.deepEqual(applySnippets('Schick es an meine Adresse lang bitte', s), { text: 'Schick es an Musterstr. 1, 10115 Berlin bitte', used: ['meine Adresse lang'] });
+  assert.equal(applySnippets('Schick es an meine Adressen', s).text, 'Schick es an meine Adressen');
+  assert.deepEqual(applySnippets('nichts davon', s), { text: 'nichts davon', used: [] });
+});

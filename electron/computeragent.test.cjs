@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { WebSocketServer } = require('ws');
 const a = require('./computeragent.cjs');
+const { until } = require('../server/testuntil.ts');
 
 const WIN = process.platform === 'win32';
 
@@ -145,9 +146,9 @@ test('round trip: pending, ready, one local OK per task, auto, file actions, ref
     assert.equal(ch.headers()['x-taskdesk'], '1');
     assert.equal(ch.headers().origin, undefined, 'the server refuses the channel with an Origin');
     ch.send({ t: 'pending' });
-    await until(() => agent.status().state === 'waiting-for-ok');
+    await until('agent waiting for ok', () => agent.status().state === 'waiting-for-ok', 20_000);
     ch.send({ t: 'ready', person: 'alice' });
-    await until(() => agent.status().state === 'connected');
+    await until('agent connected', () => agent.status().state === 'connected', 20_000);
 
     // The first command of a task asks here; Allow covers the task's next command.
     ch.send({ t: 'run', id: 'j1', command: 'echo hello-from-the-computer', task: { id: 't1', title: 'Check the PC' } });
@@ -197,7 +198,7 @@ test('round trip: pending, ready, one local OK per task, auto, file actions, ref
     // A job sent again (after a reconnect) gets its kept result, it does not run twice.
     const before = ch.got.filter((m) => m.t === 'result' && m.id === 'j2').length;
     ch.send({ t: 'run', id: 'j2', command: 'echo again', task: { id: 't1' } });
-    await until(() => ch.got.filter((m) => m.t === 'result' && m.id === 'j2').length === before + 1);
+    await until('j2 result', () => ch.got.filter((m) => m.t === 'result' && m.id === 'j2').length === before + 1, 20_000);
   } finally {
     agent.stop();
     ch.close();
@@ -232,7 +233,7 @@ test('Linux: a spawned process waits for the local OK, takes stdin and ends with
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(sent.length, 0, 'nothing runs before the OK');
   ok(true);
-  await until(() => sent.some((m) => m.t === 'exit'));
+  await until('process exit', () => sent.some((m) => m.t === 'exit'), 20_000);
   const out = Buffer.concat(sent.filter((m) => m.t === 'out').map((m) => Buffer.from(m.d, 'base64'))).toString();
   assert.equal(out.trim(), 'got hello');
   assert.equal(sent.find((m) => m.t === 'exit').code, 4);
@@ -242,7 +243,7 @@ test('Linux: a spawn refused here ends at once with why', { skip: WIN || process
   const sent = [];
   const agent = a.createAgent({ server: 'http://127.0.0.1:1', home: os.homedir(), confirm: async () => false });
   agent._onProc('p2', { t: 'spawn', argv: ['claude', '-p'], task: { id: 't10' } }, (m) => sent.push(m));
-  await until(() => sent.some((m) => m.t === 'exit'));
+  await until('process exit', () => sent.some((m) => m.t === 'exit'), 20_000);
   assert.match(sent[0].error, /did not allow/);
 });
 
@@ -254,15 +255,15 @@ test('Windows: the server starts Cua Driver\'s MCP server (stdin, stdout, exit),
   let cua = null;
   const agent = a.createAgent({ server: 'http://127.0.0.1:1', platform: 'windows', home, confirm: async () => true, cua: () => cua });
   agent._onProc('c0', { t: 'spawn', argv: ['cua-driver', 'mcp'], task: { id: 'mcp' } }, (m) => sent.push(m));
-  await until(() => sent.some((m) => m.t === 'exit'));
+  await until('process exit', () => sent.some((m) => m.t === 'exit'), 20_000);
   assert.match(sent[0].error, /runs commands only/, 'not installed: refused');
   sent.length = 0;
   cua = process.execPath;
   agent._onProc('c1', { t: 'spawn', argv: ['cua-driver', 'mcp'], task: { id: 'mcp' }, auto: true }, (m) => sent.push(m));
-  await until(() => sent.some((m) => m.t === 'out'));
+  await until('process output', () => sent.some((m) => m.t === 'out'), 20_000);
   agent._onProc('c1', { t: 'stdin', d: Buffer.from('hello\n').toString('base64') }, (m) => sent.push(m));
   agent._onProc('c1', { t: 'stdin-end' }, (m) => sent.push(m));
-  await until(() => sent.some((m) => m.t === 'exit'));
+  await until('process exit', () => sent.some((m) => m.t === 'exit'), 20_000);
   const out = Buffer.concat(sent.filter((m) => m.t === 'out').map((m) => Buffer.from(m.d, 'base64'))).toString();
   assert.match(out, /ready 0/, 'no telemetry');
   assert.match(out, /got hello/);
@@ -270,19 +271,11 @@ test('Windows: the server starts Cua Driver\'s MCP server (stdin, stdout, exit),
   for (const m of [{ argv: ['cua-driver', 'mcp', '--x'] }, { argv: ['powershell.exe'] }, { argv: [], script: 'whoami' }]) {
     const got = [];
     agent._onProc(`x${got.length}${m.argv.length}`, { t: 'spawn', ...m, task: { id: 't' }, auto: true }, (r) => got.push(r));
-    await until(() => got.length > 0);
+    await until('header received', () => got.length > 0, 20_000);
     assert.match(got[0].error, /runs commands only/, JSON.stringify(m));
   }
   fs.rmSync(home, { recursive: true, force: true });
 });
-
-async function until(fn, ms = 20_000) {
-  const end = Date.now() + ms;
-  while (!fn()) {
-    if (Date.now() > end) throw new Error('timed out');
-    await new Promise((r) => setTimeout(r, 25));
-  }
-}
 
 test('on the Taskdesk network the channel carries the proxy\'s secret', async () => {
   const ch = await channel();

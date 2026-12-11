@@ -2,7 +2,7 @@
 # Base hardening for a Taskdesk server (optional; install-server.sh runs it with WITH_HARDEN=1). Run as root:
 #
 #   sudo ./scripts/server/harden.sh                 # packages, updates, journald, sysctl, swap, SSH keys only, firewall
-#   sudo ./scripts/server/harden.sh --lockdown      # close public SSH (only once Tailscale and SSH over it work)
+#   sudo ./scripts/server/harden.sh --lockdown      # close public SSH (once Tailscale or Taskdesk network SSH works)
 #   sudo ./scripts/server/harden.sh --undo-lockdown # open public SSH again
 #   sudo ./scripts/server/harden.sh --dry-run       # show what would change, change nothing
 #
@@ -20,11 +20,13 @@
 # - On the Taskdesk network (/etc/taskdesk/network says mesh, docs/mesh.md; no Tailscale SSH to fall back on): sshd
 #   keys only but root keeps its key login (PermitRootLogin prohibit-password) when root has an authorized key (cloud
 #   providers put yours there); with no key at all SSH stays as it is, passwords included, with a warning. ufw lets in
-#   SSH (22, fail2ban), 443/tcp and 3478/udp (Headscale and its relay) and 41642/udp (the server's node), nothing else.
+#   443/tcp and 3478/udp (Headscale and its relay) and 41642/udp (the server's node), plus public SSH (22, fail2ban)
+#   until --lockdown closes it once SSH over the Taskdesk network works.
 #
-# --lockdown checks first that Tailscale is up and that SSH works over it (Tailscale SSH on, or sshd listening on all
-# addresses), and refuses when this shell came in over a public address (FORCE=1 overrides). If you lock yourself
-# out anyway: your provider's console or rescue system, then `ufw allow 22/tcp`.
+# --lockdown checks first that the private network is up and that SSH works over it (Tailscale: Tailscale SSH on, or
+# sshd listening on all addresses; Taskdesk network: mesh node up, TCP 22 served to 127.0.0.1:22, sshd listening, and
+# at least one authorized key), and refuses when this shell came in over a public address (FORCE=1 overrides). If you
+# lock yourself out anyway: your provider's console or rescue system, then `ufw allow 22/tcp`.
 #
 # Settings (environment): JOURNAL_MAX=2G SWAP_GB=<auto> SWAPPINESS=10 SSH_HARDEN=1 FIREWALL=1 FAIL2BAN=1 TZ_NAME=<keep>.
 set -euo pipefail
@@ -53,7 +55,20 @@ if [ -z "${SWAP_GB:-}" ]; then
   [ "$SWAP_GB" -ge 2 ] || SWAP_GB=2
 fi
 
+MESH_SOCK=/run/taskdesk-mesh/tailscaled.sock
 tailscale_ip4() { have tailscale && tailscale ip -4 2>/dev/null | head -1; }
+mesh_node_ip4() { have tailscale && [ -S "$MESH_SOCK" ] && tailscale --socket="$MESH_SOCK" ip -4 2>/dev/null | head -1; }
+mesh_ssh_served() { have tailscale && [ -S "$MESH_SOCK" ] && [ -n "$(tailscale --socket="$MESH_SOCK" serve status --json 2>/dev/null | jq -r '.TCP["22"].TCPForward // empty' 2>/dev/null)" ]; }
+sshd_listening() { have ss && ss -Hltn 'sport = :22' 2>/dev/null | awk '{print $4}' | grep -Eq '^(0\.0\.0\.0|\*|\[::\]|127\.0\.0\.1|\[::1\]):22$'; }
+has_ssh_keys() {
+  local uid home shell
+  while IFS=: read -r _ _ uid _ _ home shell; do
+    { [ "$uid" = 0 ] || [ "$uid" -ge 1000 ]; } || continue
+    case "$shell" in */nologin | */false) continue ;; esac
+    [ -s "$home/.ssh/authorized_keys" ] && return 0
+  done </etc/passwd
+  return 1
+}
 # The Taskdesk network instead of Tailscale (bootstrap.sh writes /etc/taskdesk/network).
 mesh_network() { [ "$(head -1 /etc/taskdesk/network 2>/dev/null)" = mesh ]; }
 mesh_up() { mesh_network || grep -q '^TASKDESK_MESH_CONTROL=' /etc/taskdesk/env 2>/dev/null; }
@@ -67,7 +82,11 @@ firewall() {
   run ufw --force default allow outgoing >/dev/null
   run ufw --force default deny routed >/dev/null
   if mesh_network; then
-    open="22/tcp, 443/tcp, 3478/udp and 41642/udp"
+    if locked_down; then
+      open="443/tcp, 3478/udp and 41642/udp"
+    else
+      open="22/tcp, 443/tcp, 3478/udp and 41642/udp"
+    fi
   else
     run ufw allow in on tailscale0 comment 'tailnet' >/dev/null
     run ufw allow 41641/udp comment 'tailscale direct connections' >/dev/null
@@ -79,9 +98,7 @@ firewall() {
     run ufw allow 41642/udp comment 'Taskdesk network (direct connections)' >/dev/null
     mesh_network || open="$open, 443/tcp, 3478/udp and 41642/udp (the Taskdesk network)"
   fi
-  if mesh_network; then
-    run ufw allow 22/tcp comment 'ssh' >/dev/null
-  elif locked_down; then
+  if locked_down; then
     run ufw delete allow 22/tcp >/dev/null 2>&1 || true
     ok "public SSH stays closed (lockdown done)"
   else
@@ -128,6 +145,29 @@ if [ "$MODE" = undo ]; then
 fi
 
 if [ "$MODE" = lockdown ]; then
+  if mesh_network; then
+    step "Lockdown: SSH only over the Taskdesk network"
+    mip="$(mesh_node_ip4 || true)"
+    [ -n "$mip" ] || die "the Taskdesk network node is not up: run sudo scripts/server/mesh.sh first"
+    mesh_ssh_served || die "SSH is not forwarded on the Taskdesk network yet: run sudo scripts/server/mesh.sh first"
+    sshd_listening || die "sshd is not listening on port 22: you would have no way in"
+    has_ssh_keys || die "no account has ~/.ssh/authorized_keys: key-only SSH over the Taskdesk network would lock you out"
+    ok "Taskdesk network up ($mip); SSH forwarded to 127.0.0.1:22; sshd listening"
+    if [ -n "${SSH_CONNECTION:-}" ]; then
+      from="${SSH_CONNECTION%% *}"
+      case "$from" in
+        127.0.0.1 | ::1 | 100.* | fd7a:115c:a1e0:*) ok "this shell came in over the Taskdesk network ($from)" ;;
+        *) [ "${FORCE:-0}" = 1 ] || die "this shell came in over a public address ($from). Connect over the Taskdesk network first (Settings › Places › Taskdesk network), check it works, then run again (or FORCE=1)." ;;
+      esac
+    fi
+    run install -d -m 0700 "$STATE"
+    run touch "$LOCKED"
+    firewall
+    echo
+    echo "  Check from another device: SSH over the Taskdesk network works; ssh to the public address times out."
+    echo "  If you get locked out: use your provider's console and run \`ufw allow 22/tcp\`."
+    exit 0
+  fi
   step "Lockdown: SSH only over Tailscale"
   ip4="$(tailscale_ip4 || true)"
   [ -n "$ip4" ] || die "Tailscale is not up: sudo tailscale up --ssh first"
@@ -151,6 +191,7 @@ if [ "$MODE" = lockdown ]; then
   firewall
   echo
   echo "  Check from another device: ssh over Tailscale works; ssh to the public address times out."
+  echo "  If you get locked out: use your provider's console and run \`ufw allow 22/tcp\`."
   exit 0
 fi
 
@@ -313,8 +354,11 @@ step "Cloud metadata"
 metadata_guard "$HERE/../../deploy"
 
 echo
-if locked_down || mesh_network; then
+if locked_down; then
   ok "done"
+elif mesh_network; then
+  echo "  Next, once a computer has joined and SSH over the Taskdesk network works (Settings › Places › Taskdesk network):"
+  echo "    sudo $0 --lockdown"
 else
   echo "  Next, once \`sudo tailscale up --ssh\` ran and SSH over Tailscale works from another device:"
   echo "    sudo $0 --lockdown"

@@ -10,6 +10,8 @@ import { readChat } from '../chatlog.ts';
 import { inBotTeam } from '../../web/view.ts';
 import { loadRows } from '../usagelog.ts';
 import { botsShown } from '../settings.ts';
+import { autoOf, readInbox } from '../inbox.ts';
+import { managerStats } from '../inboxmanager.ts';
 import { assistantStats, familyOf, spentOf, statsOf, weekStart, type BotStats } from '../bots.ts';
 
 export function register(router: Router) {
@@ -23,11 +25,14 @@ export function register(router: Router) {
     const mine = all.filter((t) => t.bot && (t.status !== 'archived' || !!t.workflow?.jobs?.length) && (ctx.person === null || inBotTeam(t, ctx.person) || (isAdmin(ctx) && url.searchParams.get('all') === '1')));
     const now = Date.now();
     const pa = assistantOf(ctx.person);
-    const rows = mine.length || pa ? loadRows(weekStart(now), now) : [];
+    const im = managerOf(ctx.person);
+    const rows = mine.length || pa || im ? loadRows(weekStart(now), now) : [];
     const bots = mine.map((t) => statsOf(t, getEvents(t.id), spentOf(familyOf(t.id, all), rows), now));
     bots.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || a.bot.name.localeCompare(b.bot.name));
     // The personal assistant (the WhatsApp chat, hidden in the task lists) comes last, as its own kind of Bot.
     if (pa) bots.push(pa(spentOf(familyOf(pa.task.id, all), rows), now));
+    // The Inbox manager (inboxmanager.ts) after it, while it is on.
+    if (im) bots.push(im(spentOf(familyOf(im.task.id, all), rows), now));
     return json(res, 200, bots);
   });
 }
@@ -43,5 +48,20 @@ function assistantOf(person: string | null): ((aiCost: number, now: number) => B
   const chat = readChat(person, Date.now() - 8 * 86_400_000);
   const fn = (aiCost: number, now: number) =>
     assistantStats(t, chat, { linked: linkedLabels(person).length > 0, via: linkedLabels(person), state: s.state, number: s.number, allowed: s.allowed, guests: Object.keys(cfg.guests ?? {}).length }, aiCost, now);
+  return Object.assign(fn, { task: { id: t.id } });
+}
+
+/** The person's Inbox manager, while it is on (Inbox › Channels and style): its stats for the Bots views (read only). */
+function managerOf(person: string | null): ((aiCost: number, now: number) => BotStats) & { task: { id: string } } | null {
+  let d: ReturnType<typeof readInbox>;
+  try {
+    d = readInbox(person);
+  } catch {
+    return null;
+  }
+  const t = d.manager ? getTask(d.manager) : undefined;
+  const on = autoOf(person).on;
+  if (!t || !on || t.status === 'archived' || (person !== null && t.owner !== person)) return null;
+  const fn = (aiCost: number, now: number) => managerStats(t, d, on, aiCost, now);
   return Object.assign(fn, { task: { id: t.id } });
 }

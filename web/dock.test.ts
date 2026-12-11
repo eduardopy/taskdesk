@@ -117,6 +117,9 @@ test('done steps: first plain step on the main row, the rest under More steps, r
   assert.deepEqual(s.remind, [0]);
   assert.deepEqual(s.keys, [1, 2, 3]);
   assert.equal(doneSteps([]).primary, null);
+  assert.equal(s.main, 'step');
+  assert.equal(doneSteps([{ label: 'Later', kind: 'remind', at: '+1w' }]).main, 'remind');
+  assert.equal(doneSteps([]).main, 'archive');
 });
 
 test('labels', () => {

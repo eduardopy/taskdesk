@@ -19,3 +19,27 @@ export function previewAgo(at: number, now: number): string {
   const h = Math.round(m / 60);
   return h < 24 ? `${h} h` : `${Math.round(h / 24)} d`;
 }
+
+/** Why a page in the preview did not load, from the webview's error: `local` a page on the person's computer,
+ *  `stopped` nothing listens at its address any more (its dev server ended, or its task closed the port when it was
+ *  done; tailscale serve answers HTTP 502 with an empty body when the local port is closed), `other` the rest. */
+export function previewFailure(url: string, error: string): 'local' | 'stopped' | 'other' {
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(url)) return 'local';
+  return /ERR_CONNECTION_REFUSED|ERR_ADDRESS_UNREACHABLE|HTTP_50[234]/.test(error) ? 'stopped' : 'other';
+}
+
+/** The message "Ask the agent to start it" puts into the task's reply box. */
+export function restartAsk(p: { url: string; label: string }): string {
+  return `The preview "${previewName(p)}" (${p.url}) does not load any more: nothing answers at its address. Please start its server again and open it in the preview.`;
+}
+
+/** The address a preview shows under "not running": host and port of a page, nothing for a task's own files. */
+export function previewAddress(url: string): string {
+  try {
+    const u = new URL(url);
+    if (!/^https?:$/.test(u.protocol) || u.pathname.startsWith('/preview/') && !u.port) return '';
+    return u.port ? `${u.hostname}:${u.port}` : u.hostname;
+  } catch {
+    return '';
+  }
+}

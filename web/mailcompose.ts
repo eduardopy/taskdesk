@@ -15,13 +15,14 @@ const EMAIL = /^[^\s@<>",;()\\[\]]+@[^\s@<>",;()\\[\]]+\.[^\s@<>",;()\\[\]]+$/;
 export const isEmail = (e: string) => EMAIL.test(e);
 
 /** The people of the synced mail threads, most mailed first: whom the person wrote to (their own mail's To and Cc),
- *  who wrote to them (the sender's address) and who else was on the mail. Never the person's own addresses. */
-export function contactsOf(threads: Pick<InboxThread, "messages">[], mine: string[], max = 500): Contact[] {
+ *  who wrote to them (the sender's address) and who else was on the mail. Never the person's own addresses, and never
+ *  one `skip` says no (the server passes the sync's rule for automatic senders: noreply, notifications@, GitHub's). */
+export function contactsOf(threads: Pick<InboxThread, "messages">[], mine: string[], max = 500, skip: (email: string) => boolean = () => false): Contact[] {
   const me = new Set(mine.map((x) => x.toLowerCase()));
   const by = new Map<string, Contact>();
   const add = (name: string, email: string, w: number, at: number) => {
     const e = email.trim().toLowerCase();
-    if (!isEmail(e) || me.has(e)) return;
+    if (!isEmail(e) || me.has(e) || skip(e)) return;
     const n = name.trim().replace(/^"|"$/g, "");
     const c = by.get(e);
     if (!c) return void by.set(e, { name: n && n.toLowerCase() !== e ? n : "", email: e, n: w, at });

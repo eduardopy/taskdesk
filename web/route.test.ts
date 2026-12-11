@@ -10,6 +10,7 @@ test("every route survives a round trip through its address", () => {
     { page: "todos" },
     { page: "inbox" },
     { page: "inbox", thread: "a1b2c3" },
+    { page: "snippets" },
     { page: "later" },
     { page: "design" },
     { page: "workflows" },

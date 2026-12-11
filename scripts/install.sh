@@ -252,17 +252,21 @@ elif [ -f "$UPPLIST" ]; then
   ok "Updates: job off (this checkout is yours to update; scripts/update-mac.sh goes back to the copy)"
 fi
 
-# Dictation: whisper.cpp with the large-v3-turbo model and the Silero voice detector, all on this Mac.
-command -v whisper-server >/dev/null || brew install whisper-cpp >/dev/null || echo "Dictation: install whisper-cpp with brew"
-M="$HOME/.taskdesk/models"; mkdir -p "$M"
-HF="https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
-W="ggml-large-v3-turbo-q5_0.bin"
-[ -f "$M/$W" ] || { curl -fL -o "$M/$W.part" "$HF/$W" && mv "$M/$W.part" "$M/$W"; } || echo "Dictation: model download failed; run install.sh again"
-[ -f "$M/ggml-silero-v5.1.2.bin" ] || { curl -fL -o "$M/silero.part" "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin" && mv "$M/silero.part" "$M/ggml-silero-v5.1.2.bin"; } || echo "Dictation: voice detector download failed; run install.sh again"
-# AI clean-up of dictated text (filler words, self-corrections): llama.cpp with Qwen3-4B, also on this Mac (2.5 GB).
-command -v llama-server >/dev/null || brew install llama.cpp >/dev/null || echo "Dictation: install llama.cpp with brew (AI clean-up off)"
-Q="Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
-[ -f "$M/$Q" ] || { curl -fL -C - -o "$M/$Q.part" "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen_$Q" && mv "$M/$Q.part" "$M/$Q"; } || echo "Dictation: clean-up model download failed; run install.sh again"
+# Dictation: Apple Speech on this Mac by default (the desktop app, Settings › Voice), no download. WITH_DICTATION=1
+# installs the older local path as before: whisper.cpp with large-v3-turbo, the Silero voice detector and the Qwen3-4B
+# clean-up (about 3.5 GB). Settings › Voice also offers smaller local models that fit this Mac.
+if [ "${WITH_DICTATION:-0}" = 1 ]; then
+  command -v whisper-server >/dev/null || brew install whisper-cpp >/dev/null || echo "Dictation: install whisper-cpp with brew"
+  M="$HOME/.taskdesk/models"; mkdir -p "$M"
+  HF="https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
+  W="ggml-large-v3-turbo-q5_0.bin"
+  [ -f "$M/$W" ] || { curl -fL -o "$M/$W.part" "$HF/$W" && mv "$M/$W.part" "$M/$W"; } || echo "Dictation: model download failed; run install.sh again"
+  [ -f "$M/ggml-silero-v5.1.2.bin" ] || { curl -fL -o "$M/silero.part" "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin" && mv "$M/silero.part" "$M/ggml-silero-v5.1.2.bin"; } || echo "Dictation: voice detector download failed; run install.sh again"
+  # AI clean-up of dictated text (filler words, self-corrections): llama.cpp with Qwen3-4B, also on this Mac (2.5 GB).
+  command -v llama-server >/dev/null || brew install llama.cpp >/dev/null || echo "Dictation: install llama.cpp with brew (AI clean-up off)"
+  Q="Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+  [ -f "$M/$Q" ] || { curl -fL -C - -o "$M/$Q.part" "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen_$Q" && mv "$M/$Q.part" "$M/$Q"; } || echo "Dictation: clean-up model download failed; run install.sh again"
+fi
 
 # 2. App: Electron with our main file, renamed to Taskdesk. Most updates change only the UI or the server (the open
 # window reloads itself), so the app is rebuilt only when its own files changed. Then it is built off to the side,
@@ -313,7 +317,10 @@ GO_BIN="$(command -v go 2>/dev/null || true)"
 [ -n "$GO_BIN" ] || GO_BIN="$( (ROOT="$PWD"; . ./scripts/mesh-go.sh; mesh_go_bin >&2; echo "$GO") 2>/dev/null || true)"
 HAS_GO=0
 [ -n "$GO_BIN" ] && HAS_GO=1
-APP_STAMP="recipe 4 | ${SIGN_ID:-adhoc} | go $HAS_GO | $(cat "${APP_FILES[@]}" "${MESH_FILES[@]}" native/fnkey.swift native/allowpanel.swift assets/Taskdesk.icns node_modules/electron/package.json | shasum | cut -c1-40)"
+# The app's version is Taskdesk's own (package.json), like the Windows and Linux builds; part of the stamp, so a release
+# rebuilds the app once and it never shows an old number.
+APP_VERSION="$(node -p "require('./package.json').version")"
+APP_STAMP="recipe 4 | v$APP_VERSION | ${SIGN_ID:-adhoc} | go $HAS_GO | $(cat "${APP_FILES[@]}" "${MESH_FILES[@]}" native/fnkey.swift native/allowpanel.swift assets/Taskdesk.icns node_modules/electron/package.json | shasum | cut -c1-40)"
 STAMP_FILE="$APP/Contents/Resources/app/.build"
 if [ -d "$APP" ] && [ "${FORCE_APP:-0}" != 1 ] && [ "$(cat "$STAMP_FILE" 2>/dev/null)" = "$APP_STAMP" ]; then
   ok "App: unchanged, stays open ($APP)"
@@ -337,11 +344,12 @@ else
   else
     echo "Taskdesk network: Go could not be installed (scripts/mesh-go.sh), join codes off"
   fi
-  printf '{"name":"taskdesk","productName":"Taskdesk","version":"0.1.0","main":"main.cjs"}\n' > "$STAGE/Contents/Resources/app/package.json"
+  printf '{"name":"taskdesk","productName":"Taskdesk","version":"%s","main":"main.cjs"}\n' "$APP_VERSION" > "$STAGE/Contents/Resources/app/package.json"
   printf '%s\n' "$APP_STAMP" > "$STAGE/Contents/Resources/app/.build"
   cp assets/Taskdesk.icns "$STAGE/Contents/Resources/electron.icns"
   P="$STAGE/Contents/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleName Taskdesk" -c "Set :CFBundleDisplayName Taskdesk" -c "Set :CFBundleIdentifier dev.taskdesk.app" "$P"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName Taskdesk" -c "Set :CFBundleDisplayName Taskdesk" -c "Set :CFBundleIdentifier dev.taskdesk.app" \
+    -c "Set :CFBundleShortVersionString $APP_VERSION" -c "Set :CFBundleVersion $APP_VERSION" "$P"
   # taskdesk:// links (join codes from Settings › Taskdesk network) open with this app (main.cjs, open-url).
   /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict" -c "Add :CFBundleURLTypes:0:CFBundleURLName string Taskdesk" \
     -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string taskdesk" "$P" 2>/dev/null || true

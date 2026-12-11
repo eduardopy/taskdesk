@@ -8,7 +8,8 @@ OUT="$ROOT/ios-shots"; DATA="$(mktemp -d)"; IP="${SHOTS_IP:-100.64.0.11}"; PORT=
 # SHOTS_ONLY=remind for only the Remind me shots.
 # SHOTS_ONLY=dark for only the dark mode shots.
 # SHOTS_ONLY=approval for only the approval popup shots.
-# SHOTS_ONLY=bots for the Bots section and a Bot's tiles.
+# SHOTS_ONLY=bots for the Bots section and a Bot's tiles, then (on the in-app demo's shared server, -demoTeam) Bot
+# settings with company, team, people and owner, and a Bot takeover card offered to the person.
 # SHOTS_ONLY=addbutton for New task / New to-do in the bars.
 # SHOTS_ONLY=workingchip for the list with Working as its own chip (the person's setting `workingChip`).
 # SHOTS_ONLY=issues for the Issues tab (on the in-app demo: the Agents and You lanes, the list, and one issue's page).
@@ -277,10 +278,12 @@ xcrun simctl ui "$DEV" appearance light || true
 APP="$ROOT/ios/build/Build/Products/Debug-iphonesimulator/Taskdesk.app"
 xcrun simctl install "$DEV" "$APP"
 PAIR="taskdesk://pair?host=$IP&port=$PORT&token=$TOKEN"
+LANG_ARGS=()
+[ "${SHOTS_ONLY:-}" = german ] || LANG_ARGS=(-AppleLanguages "(en)" -AppleLocale en_US)
 shot() { # name, wait seconds, launch args…
   local name="$1" wait="$2"; shift 2
   xcrun simctl terminate "$DEV" dev.taskdesk.mobile 2>/dev/null || true
-  xcrun simctl launch "$DEV" dev.taskdesk.mobile -demoPair "$PAIR" "$@"
+  xcrun simctl launch "$DEV" dev.taskdesk.mobile ${LANG_ARGS[@]+"${LANG_ARGS[@]}"} -demoPair "$PAIR" "$@"
   sleep "$wait"
   xcrun simctl io "$DEV" screenshot ${SHOTS_DISPLAY:+--display="$SHOTS_DISPLAY" --mask=black} "$OUT/$name.png"
 }
@@ -404,7 +407,15 @@ bot_shots() {
   shot 81-bot-tiles 10 -demoOpen demo-bot
   shot 82-bot-sheet 12 -demoOpen demo-bot -demoBotSheet 1
 }
-if [ "${SHOTS_ONLY:-}" = bots ]; then bot_shots; kill %1 2>/dev/null || true; exit 0; fi
+# On the in-app demo as a shared server (Demo.swift `-demoTeam`): Bot settings of the person's own Bot (company, team in
+# the org, people, who it asks, owner), a teammate's Bot offered to the person (the takeover card in its chat) and that
+# Bot's settings with Take it over / No.
+bot_team_shots() {
+  shot 83-bot-settings-team 12 -demoInApp 1 -demoTeam 1 -demoOpen b1 -demoBotSheet 1
+  shot 84-bot-takeover-card 10 -demoInApp 1 -demoTeam 1 -demoOpen b2
+  shot 85-bot-takeover-settings 12 -demoInApp 1 -demoTeam 1 -demoOpen b2 -demoBotSheet 1
+}
+if [ "${SHOTS_ONLY:-}" = bots ]; then bot_shots; bot_team_shots; kill %1 2>/dev/null || true; exit 0; fi
 # SHOTS_ONLY=addbutton: New task / New to-do, top right in the Tasks and To-dos bars.
 if [ "${SHOTS_ONLY:-}" = addbutton ]; then
   shot 90-add-bar-tasks 8
@@ -419,6 +430,7 @@ if [ "${SHOTS_ONLY:-}" = german ]; then
   shot de-5-settings 8 -demoSettings 1
   shot de-6-behavior 8 -demoSettings 1 -demoBehavior 1
   shot de-7-bot-tiles 10 -demoOpen demo-bot
+  shot de-8-preview-new 10 -demoOpen demo-preview -previewSeenSince 0
   kill %1 2>/dev/null || true; exit 0
 fi
 if [ "${SHOTS_ONLY:-}" = workingchip ]; then
@@ -432,6 +444,7 @@ if [ "${SHOTS_ONLY:-}" = preview ]; then
   shot 81-preview-list 10 -demoOpen demo-preview -demoPreviews 1
   shot 82-preview-page 12 -demoOpen demo-preview -demoPreviews 1 -demoPreviewPage 0
   shot 83-preview-computer 10 -demoOpen demo-preview -demoPreviews 1 -demoPreviewPage 2
+  shot 84-preview-new 10 -demoOpen demo-preview -previewSeenSince 0
   kill %1 2>/dev/null || true; exit 0
 fi
 if [ "${SHOTS_ONLY:-}" = imagerefs ]; then shot 40-image-refs 10 -demoOpen demo-imgref; kill %1 2>/dev/null || true; exit 0; fi
@@ -462,6 +475,8 @@ if full; then shot 48-answered-cards 10 -demoOpen demo-answered; fi
 if full; then shot 49-reply-archive 10 -demoOpen demo-reply; fi
 if full; then shot 2-live-view 16 -demoBrowser https://example.com/; fi
 if full; then shot 4-task-list 8; fi
+# A page the agent opened that was not opened here yet: the Preview button with its dot and the "Open preview" row (#1413).
+if full; then shot 84-preview-new 10 -demoOpen demo-preview -previewSeenSince 0; fi
 # The list while the app cannot reach Taskdesk yet: the note says from when the list on screen is.
 shot 4f-task-list-stale 8 -demoStaleList 1
 # Opening on an old list: shadow rows in its place until the new list is in.
@@ -513,6 +528,7 @@ if (!ev.find((e) => e.id === "t3")?.answered) { console.error("text ask: card no
 console.log("text ask: reply sent, card answered");'
 # Last: these switch the app to its in-app demo.
 if full; then issue_shots; fi
+if full; then bot_team_shots; fi
 # End the server, so a second run (SHOTS_ONLY=german in the iOS workflow) gets its port.
 kill %1 2>/dev/null || true; wait %1 2>/dev/null || true
 cat "$OUT/server.log"

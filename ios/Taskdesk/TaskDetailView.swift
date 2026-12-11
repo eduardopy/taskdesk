@@ -23,10 +23,14 @@ struct TaskDetailView: View {
     @State private var showPreviews = false
     /// Two pages on screen (TaskListView): the previews open on the right page, next to this chat.
     @Environment(\.previewBeside) private var previewBeside
+    /// The page the full-screen previews open at (its url; nil: the only page, or the list).
+    @State private var previewStart: String?
     /// The newest preview this chat knows about (its time): a newer one is a page the agent just opened.
     @State private var seenPreviewAt: Double?
-    /// A page the agent opened while the chat is open (one page on screen): the banner over the chat offers it.
-    @State private var freshPreview: TaskPreview?
+    /// The newest page opened on this phone (PreviewSeen, kept per task): a newer one waits in the "Open preview" row.
+    @State private var previewOpenedAt: Double?
+    /// A tapped link that is a file on the server and none of the task's previews: a short note says so.
+    @State private var serverFileNote = false
     /// Two pages on screen (TaskListView): the browser opens on the right page, this chat moves to the left one.
     @Environment(\.browserBeside) private var browserBeside
     /// Sent replies that the chat from the Mac does not show yet: they show at once, marked "Sending…".
@@ -91,6 +95,8 @@ struct TaskDetailView: View {
     @State private var voice = VoiceNote()
     /// Voice messages on their way (and unsent ones with Retry): they show in the chat like the outbox.
     @ObservedObject private var voiceOutbox = VoiceOutbox.shared
+    /// Dictated texts still being written down (DictationJobs): they survive leaving the task.
+    @ObservedObject private var dictationJobs = DictationJobs.shared
 
     init(taskId: String, close: @escaping () -> Void = {}, next: (() -> Void)? = nil, openTask: @escaping (String) -> Void = { _ in }) {
         self.taskId = taskId
@@ -119,7 +125,9 @@ struct TaskDetailView: View {
 
     /// Cards the person replied to on this iPhone: they leave the dock at once, before the Mac confirms, so the sent reply shows below them.
     @State private var repliedCards: Set<String> = []
-    private var openAsks: [ChatEvent] { let v = voiceAnswered; return events.filter { $0.kind == "ask" && $0.answered != true && !repliedCards.contains($0.id) && !v.contains($0.id) } }
+    private var openAsks: [ChatEvent] { let v = voiceAnswered; return events.filter { $0.kind == "ask" && $0.answered != true && !repliedCards.contains($0.id) && !v.contains($0.id) && shownToMe($0) } }
+    /// A Bot takeover offer shows only to the person it is offered to (Takeover.shown); every other card to everyone.
+    private func shownToMe(_ e: ChatEvent) -> Bool { e.proposal == nil || Takeover.shown(e.proposal, me: store.me?.person) }
     /// The open question cards a voice message on its way answers (web/dock.ts `voiceAnswered`): Taskdesk marks the card
     /// only when the transcript is ready, so until then it already counts as answered and moves into the chat above it.
     private var voiceAnswered: Set<String> {
@@ -244,6 +252,8 @@ struct TaskDetailView: View {
             // The step list's own tool calls: the steps line above the reply box shows them (Steps.swift).
             if e.kind == "tool", Plan.tools.contains(e.name ?? "") { continue }
             guard !pinned.contains(e.id), !(e.kind == "user" && e.by == "system"), e.kind != "status" else { continue }
+            // Someone else's Bot takeover offer: not even folded (the activity row says what happened).
+            if e.kind == "ask", !shownToMe(e) { continue }
             if e.kind == "tool", case let .tools(list)? = out.last {
                 out[out.count - 1] = .tools(list + [e])
             } else if e.kind == "ask", e.answered == true || repliedCards.contains(e.id) || byVoice.contains(e.id), (lastReply.map { $0 > i } ?? false) || !outbox.isEmpty || !myVoice.isEmpty {
@@ -269,8 +279,31 @@ struct TaskDetailView: View {
     /// Owner-only actions (archive, remind, place) show only for my own tasks; reply, answer, next, stop and resume stay.
     /// The previews: beside the chat on two pages (that page, or the list), else full screen.
     private func openPreview(_ url: String?) {
-        withAnimation(.snappy) { freshPreview = nil }
-        if let previewBeside { previewBeside(url) } else { showPreviews = true }
+        let list = task?.previews ?? []
+        // The page that opens counts as seen (the newest when the list opens: it is on top there).
+        let opened: TaskPreview? = url.flatMap { u in list.first(where: { $0.url == u }) } ?? list.first
+        if let opened { markPreviewSeen(opened.at) }
+        if let previewBeside { previewBeside(url) } else { previewStart = url; showPreviews = true }
+    }
+
+    private func markPreviewSeen(_ at: Double) {
+        PreviewSeen.mark(taskId, at: at)
+        withAnimation(.snappy) { previewOpenedAt = PreviewSeen.seen(taskId) }
+    }
+
+    /// The agent's newest page while it was not opened on this phone (#1413).
+    private var unseenPreview: TaskPreview? {
+        PreviewSeen.unseen(task?.previews ?? [], seen: previewOpenedAt, since: PreviewSeen.since)
+    }
+
+    /// A tapped link in the chat or on a card: a server path opens the task's preview of it, or says it is on the
+    /// server (#1413); anything else as before (Settings › Behavior › Open links).
+    private func openLink(_ url: URL) -> OpenURLAction.Result {
+        switch PreviewTap.of(url.absoluteString, previews: task?.previews ?? []) {
+        case let .open(p): openPreview(p.url); return .handled
+        case .serverFile: serverFileNote = true; return .handled
+        case .other: return LinkOpening.handle(url)
+        }
     }
 
     private var own: Bool { store.canOwn(task) }
@@ -442,6 +475,12 @@ struct TaskDetailView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) {
                 if store.offline { OfflineNote().padding(.horizontal, 12).padding(.top, 6) }
+                // The agent's newest page, until it is opened here (#1413).
+                if let p = unseenPreview {
+                    PreviewPending(preview: p) { openPreview(p.url) }
+                        .padding(.horizontal, 12).padding(.top, 6)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 // Offline: view only. The cards and the reply box show, but nothing can be picked or sent.
                 Group {
                     dockArea
@@ -506,12 +545,6 @@ struct TaskDetailView: View {
                         }
                     }
                     .animation(.snappy, value: store.flash)
-                // A page the agent just opened in the preview (one page on screen; on two it opens beside the chat).
-                if let p = freshPreview, previewBeside == nil {
-                    PreviewBanner(preview: p, open: { openPreview(p.url) }, dismiss: { withAnimation(.snappy) { freshPreview = nil } })
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
             }
         }
         // The visible chat: this height less the reply box (the keyboard makes it smaller).
@@ -544,15 +577,8 @@ struct TaskDetailView: View {
                     }
                 }
             }
-            // The pages the agent opened in the preview (on the web: the pane next to the chat).
-            if let p = task?.previews, !p.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { openPreview(nil) } label: { Label(p.count == 1 ? tr("Preview") : tr("Previews ({n})", ["n": p.count]), systemImage: "macwindow") }
-                        .keyboardShortcut("v", modifiers: [.command, .shift])
-                        // Lit while a page the agent just opened waits for a look.
-                        .tint(freshPreview == nil ? nil : Palette.info)
-                }
-            }
+            // The pages the agent opened in the preview: their button is in the topic line below (`PreviewButton`),
+            // always in sight; this bar folds its buttons into ⋯ where it has no room (#1413).
             if store.hasBrowser {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { if let browserBeside { browserBeside(nil) } else { showBrowser = true } } label: { Label(tr("Server browser"), systemImage: "globe") }
@@ -592,16 +618,23 @@ struct TaskDetailView: View {
         // itself: on a phone it would cover the dock and the options.
         // Leaving the task stops the pending "Up next" (it would open another task later).
         // A page the agent opens while this chat is open (`ui` open_artifact): beside the chat on two pages, as the
-        // desktop app opens its pane; on one page a banner over the chat offers it.
+        // desktop app opens its pane; on one page the "Open preview" row at the bottom offers it until it is opened
+        // (PreviewSeen, #1413).
+        .onChange(of: taskId, initial: true) { _, id in previewOpenedAt = PreviewSeen.seen(id) }
         .onChange(of: task?.previews?.first?.at, initial: true) { _, at in
             guard let t = task else { return }
             let newest = at ?? 0
             guard let seen = seenPreviewAt else { seenPreviewAt = newest; return }
             guard newest > seen, let p = t.previews?.first else { return }
             seenPreviewAt = newest
-            if let previewBeside { previewBeside(p.url) } else { withAnimation(.snappy) { freshPreview = p } }
+            if let previewBeside { markPreviewSeen(p.at); previewBeside(p.url) }
         }
-        .fullScreenCover(isPresented: $showPreviews) { PreviewsSheet(previews: task?.previews ?? [], api: store.api) }
+        .fullScreenCover(isPresented: $showPreviews) { PreviewsSheet(previews: task?.previews ?? [], api: store.api, start: previewStart) }
+        // Links in the chat and on the cards: a path on the server opens its preview or says why it cannot (#1413).
+        .environment(\.openURL, OpenURLAction { openLink($0) })
+        .alert(tr("This file is on the server; ask the agent to open it in the preview."), isPresented: $serverFileNote) {
+            Button(tr("OK"), role: .cancel) {}
+        }
         .fullScreenCover(isPresented: $showBrowser) { if let api = store.api { LiveBrowserView(api: api, url: nil) } }
         .task { await load(); await store.loadPlaces(); if loaded, let t = task, store.isUnread(t) { await store.markSeen(t, unread: false) } }
         #if DEBUG
@@ -674,7 +707,9 @@ struct TaskDetailView: View {
             }
             #endif
         }
-        .onDisappear { poll?.invalidate(); poll = nil }
+        .onDisappear { poll?.invalidate(); poll = nil; DictationJobs.shared.hide(taskId) }
+        // A dictated text that is ready goes into the box while it shows (else into the saved draft, DictationJobs).
+        .onAppear { DictationJobs.shared.show(taskId) { said in draft = LiveSpeech.join(draft, said) } }
         // Back in front (from the background or another app): the poll may have stopped or hung on the old network,
         // so it starts again and the chat loads at once (#1322).
         .onChange(of: phase) { _, p in
@@ -877,7 +912,8 @@ struct TaskDetailView: View {
                         pick: { i in pickOption(a, i) }, pickMany: { idx in pickOptions(a, idx) },
                         explain: { i in explain(a.id, i) },
                         remindOption: own ? { i in remindFrom(["askId": a.id, "option": i], at: a.options?[safe: i]?.at) } : nil,
-                        run: { i in try await runCommand(a, i) })
+                        run: { i in try await runCommand(a, i) },
+                        answer: { text in if send(text, askId: a.id, note: nil) { decided(tr("Sent")) } })
                 .id(a.id)
         } else if let p = dockProposal {
             SuggestBar(event: p) { i in pickProposal(p, i) }
@@ -1022,6 +1058,7 @@ struct TaskDetailView: View {
 
     /// The task's topic below the top bar: one line with "…", a tap shows all of it.
     private var topicBar: some View {
+        HStack(alignment: .center, spacing: 0) {
         Button { withAnimation(.snappy) { topicOpen.toggle() } } label: {
             // The model the session runs on, always (also with Automatic): small, at the right of the topic.
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1035,18 +1072,24 @@ struct TaskDetailView: View {
                     Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 }
             }
-            .padding(.horizontal, 16).padding(.top, 2).padding(.bottom, 8)
+            .padding(.leading, 16).padding(.trailing, task?.previews?.isEmpty == false ? 8 : 16).padding(.top, 2).padding(.bottom, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(task?.title ?? tr("Task"))
+        .accessibilityAddTraits(.isHeader)
+        // The pages the agent opened in the preview (on the web: the pane next to the chat), in sight at all times.
+        if let p = task?.previews, !p.isEmpty {
+            PreviewButton(count: p.count, unseen: unseenPreview != nil) { openPreview(nil) }
+                .padding(.trailing, 16).padding(.bottom, 6)
+        }
+        }
         // One solid head from the screen's top edge down to the topic's line: the chat never shows through above it
         // (behind the top bar's buttons) while the topic itself is solid.
         .background {
             Palette.bg.ignoresSafeArea(edges: .top)
                 .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
         }
-        .accessibilityLabel(task?.title ?? tr("Task"))
-        .accessibilityAddTraits(.isHeader)
     }
 
     #if DEBUG
@@ -1063,21 +1106,40 @@ struct TaskDetailView: View {
         VStack(spacing: 4) {
             if let error { Text(error).font(.caption).foregroundStyle(Palette.danger) }
             DictationStatus(dictation: dictation, quietWhileRecording: true)
+            DictationJobStatus(box: taskId)
             if let q = quote {
                 QuoteBlock(quote: q.quote, onTap: { showQuoted(q.quote, id: q.eventId) }, onRemove: { withAnimation(.snappy) { quote = nil } })
                     .padding(.horizontal, 4)
                     .transition(.opacity)
             }
-            // The files and the typed text stay in view while recording: they go with the voice reply.
+            // The files, typed text and live on-device dictation preview stay in view while recording and transcribing.
             AttachmentChips(files: files)
-            if voice.phase != .idle, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(draft)
-                    .font(.subheadline).foregroundStyle(Palette.ink)
+            let pendingPreview = dictationJobs.preview(taskId)
+            let liveNow = voice.phase != .idle ? dictation.live.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let livePreview = [pendingPreview, liveNow].filter { !$0.isEmpty }.joined(separator: " ")
+            let typedTrimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if voice.phase != .idle {
+                let previewText: Text = {
+                    if typedTrimmed.isEmpty && livePreview.isEmpty {
+                        return Text(placeholder).foregroundColor(Palette.inkFaint)
+                    }
+                    if typedTrimmed.isEmpty {
+                        return Text(livePreview).foregroundColor(Palette.inkFaint)
+                    }
+                    if livePreview.isEmpty {
+                        return Text(draft).foregroundColor(Palette.ink)
+                    }
+                    let sep = draft.last?.isWhitespace == true ? "" : " "
+                    return Text(draft).foregroundColor(Palette.ink) + Text(sep + livePreview).foregroundColor(Palette.inkFaint)
+                }()
+                previewText
+                    .font(.body)
                     .lineLimit(1 ... 4).truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .frame(minHeight: Composer.row)
+                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: Composer.row / 2, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Composer.row / 2, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
                     .accessibilityLabel(tr("Typed text, sent with the voice reply"))
                     .transition(.opacity)
             }
@@ -1087,33 +1149,52 @@ struct TaskDetailView: View {
                     // sits in the bottom bar; archive and remind are in the top bar.
                     HStack(alignment: .bottom, spacing: 0) {
                         AttachButton(files: files, api: store.api, inField: true)
-                        TextField(placeholder, text: $draft, axis: .vertical)
-                            .lineLimit(1 ... 4)
-                            // Up to 4 lines always show before the box scrolls: the full card above gives way, not the box.
-                            .fixedSize(horizontal: false, vertical: true)
-                            .focused($focused)
-                            .pastesFiles(into: files, api: store.api, focused: focused)
-                            .padding(.trailing, 14).padding(.vertical, 12)
-                            .frame(minHeight: Composer.row) // one line: the same height as the buttons' row, so all centers line up
+                        VStack(alignment: .leading, spacing: 2) {
+                            ZStack(alignment: .topLeading) {
+                                if draft.isEmpty, !livePreview.isEmpty {
+                                    Text(livePreview)
+                                        .font(.body).foregroundStyle(Palette.inkFaint)
+                                        .lineLimit(1 ... 4).truncationMode(.head)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .allowsHitTesting(false)
+                                }
+                                TextField(livePreview.isEmpty ? placeholder : "", text: $draft, axis: .vertical)
+                                    .lineLimit(1 ... 4)
+                                    // Up to 4 lines always show before the box scrolls: the full card above gives way, not the box.
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .focused($focused)
+                                    .pastesFiles(into: files, api: store.api, focused: focused)
+                            }
+                            if !draft.isEmpty, !livePreview.isEmpty {
+                                Text(livePreview)
+                                    .font(.body).foregroundStyle(Palette.inkFaint)
+                                    .lineLimit(1 ... 4).truncationMode(.head)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(.trailing, 14).padding(.vertical, 12)
+                        .frame(minHeight: Composer.row) // one line: the same height as the buttons' row, so all centers line up
                     }
                     .background(Palette.surface, in: RoundedRectangle(cornerRadius: Composer.row / 2, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Composer.row / 2, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
                 } else {
-                    // The I-beam: the text goes into the box to read and edit; the send button sends it.
-                    VoiceRecordingBar(voice: voice, dictation: dictation, edit: editVoice)
+                    // One pill: × · time · waveform · ✓. ✓ puts the text into the box to edit; while it is written
+                    // down ("Transcribing…" above the box), ↑ sends it once ready.
+                    VoiceRecordingBar(voice: voice, dictation: dictation, done: stopToBox)
                     .transition(.opacity)
                 }
                 // As in WhatsApp: the mic while no text is typed (attached files stay and go with the voice reply);
                 // the send button when there is something to send. Files alone: both, so they can go without a word.
                 let noText = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 // Voice input off (Settings › Behavior, the person's own): no mic, only the send button.
-                let mic = store.me?.micShown != false && (voice.phase == .locked || (noText && !sending && !dictation.busy))
+                // While a dictated text is still being written down, the send button shows: it sends it once ready.
+                // While recording, the pill's ✓ takes the mic's place.
+                let mic = store.me?.micShown != false && voice.phase == .idle && noText && !sending && !dictation.busy && !dictationJobs.working(taskId)
                 if mic {
-                    // While recording it is ↑: the voice message goes at once (sendVoice).
-                    VoiceMicButton(voice: voice, dictation: dictation, prepare: { focused = false; dictation.prefix = draft }, send: sendVoice, stop: editVoice)
+                    VoiceMicButton(voice: voice, dictation: dictation, prepare: { focused = false; dictation.prefix = draft }, stop: stopToBox)
                         .composerSlot()
                 }
-                if !mic || (!files.ready.isEmpty && voice.phase == .idle) {
+                if voice.phase == .idle && (!mic || !files.ready.isEmpty) {
                     Button {
                         if voice.phase == .locked { withAnimation { voice.reset() } }
                         Task { await sendDraft() }
@@ -1472,20 +1553,27 @@ struct TaskDetailView: View {
         outbox.removeAll { o in texts.contains(o.event.text ?? "") || (o.accepted && n > o.before) }
     }
 
-    /// "Edit as text" in the recording bar: the speech becomes text in the box, to read and edit before it is sent.
-    private func editVoice() {
-        withAnimation { voice.reset() }
-        Task { draft = dictation.boxText(await dictation.finish(api: store.api)) }
-    }
-
-    /// Send in the recording bar: the voice message goes at once, as in WhatsApp. The box empties, the bubble shows
-    /// in the chat, and the upload and the reply run in the background (VoiceOutbox); Taskdesk transcribes it and the
-    /// bubble shows the text when it is ready. Text typed before the recording goes along as the typed part, and so do
-    /// the ready attachments. Only silence: nothing is sent, the box keeps its text.
-    private func sendVoice() {
+    /// ✓ in the recording pill: the recording stops and its text comes into the box to edit (DictationJobs: it goes on
+    /// when the person leaves the task, and then waits in the task's saved draft).
+    private func stopToBox() {
         withAnimation { voice.reset() }
         guard let file = dictation.finishRecording() else { return }
-        let typed = dictation.prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = taskId
+        DictationJobs.shared.start(box: id, file: file, heard: dictation.lastHeard, before: draft, api: store.api) { said in
+            Drafts.set(id, LiveSpeech.join(Drafts.get(id), said))
+        }
+    }
+
+    /// Send while dictated text is still being written down (↑ in the recording bar, or the send button while
+    /// "Transcribing…"): the box goes now with the dictated text once it is ready. The chat shows the message at once
+    /// ("Transcribing…"); VoiceOutbox sends it in the background, so leaving the task loses nothing. Text typed in the
+    /// box and the ready attachments go along. Only silence: nothing is sent, the box keeps its text.
+    private func sendDictated() {
+        withAnimation { voice.reset() }
+        var recs = DictationJobs.shared.take(taskId).map { (file: $0.file, heard: $0.heard, voiceId: $0.voiceId) }
+        if dictation.state == .recording, let file = dictation.finishRecording() { recs.append((file, dictation.lastHeard, nil)) }
+        guard !recs.isEmpty else { return }
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let sentFiles = files.ready.map(\.id)
         // The quote goes first (Quotes.with), the files' list after the text.
         let text = files.compose(Quotes.with(typed, quote?.quote))
@@ -1498,16 +1586,21 @@ struct TaskDetailView: View {
         let askId = focusedAsk?.id
         let answers = [askId, dockDone?.id].compactMap { $0 }
         repliedCards.formUnion(answers)
-        voiceOutbox.send(taskId: taskId, file: file, typed: text, askId: askId, store: store) { message in
-            repliedCards.subtract(answers)
-            self.error = tr("Voice message not sent: {error}", ["error": message])
+        // Several recordings (rare): the typed text goes with the first, each its own message in order.
+        for (i, r) in recs.enumerated() {
+            voiceOutbox.send(taskId: taskId, file: r.file, typed: i == 0 ? text : "", askId: i == 0 ? askId : nil, store: store,
+                             asText: true, heard: r.heard, voiceId: r.voiceId) { message in
+                repliedCards.subtract(answers)
+                self.error = tr("Not sent: {error}", ["error": message])
+            }
         }
         if askId != nil { decided(tr("Sent")) }
     }
 
     /// Send while you dictate: first the full transcription and clean-up, then that text goes out (never the raw live text).
     private func sendDraft() async {
-        if dictation.state == .recording || dictation.busy {
+        if dictation.state == .recording || dictationJobs.working(taskId) { return sendDictated() }
+        if dictation.busy {
             sending = true
             let said = await dictation.finish(api: store.api)
             draft = dictation.boxText(said)
@@ -2138,7 +2231,7 @@ struct RefText: View {
                 }
             }
         }
-        .environment(\.openURL, OpenURLAction { LinkOpening.handle($0) })
+        // Links follow the chat's openURL (TaskDetailView `openLink`: a server path opens its preview, #1413).
         .fullScreenCover(item: Binding(get: { open.map(Opened.init) }, set: { open = $0?.id })) { o in
             MediaViewer(paths: paths, index: o.id)
         }
@@ -2392,7 +2485,14 @@ enum RemindTime {
             let num = body.prefix { $0.isNumber || $0 == "." }
             let unit = body.dropFirst(num.count).trimmingCharacters(in: .whitespaces)
             let secs: Double? = switch unit { case "w": 7 * 86_400; case "d": 86_400; case "h": 3_600; case "m", "min": 60; default: nil }
-            if let n = Double(num), n > 0, let secs { return now.timeIntervalSince1970 * 1000 + n * secs * 1000 }
+            if let n = Double(num), n > 0, let secs {
+                // Whole days or weeks land at 9:00 that day (web/when.ts remindAtOf); minutes and hours from now.
+                if (unit == "d" || unit == "w"), n == n.rounded(),
+                   let nine = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: now.addingTimeInterval(n * secs)) {
+                    return nine.timeIntervalSince1970 * 1000
+                }
+                return now.timeIntervalSince1970 * 1000 + n * secs * 1000
+            }
             return nil
         }
         let iso = ISO8601DateFormatter()

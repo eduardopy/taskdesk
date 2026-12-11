@@ -37,8 +37,10 @@ test('remindAtOf: relative from the click, ISO, words; never the past', () => {
   const now = new Date(2026, 10, 20, 12, 8).getTime(); // Friday
   assert.equal(remindAtOf('+2h', now), now + 2 * H);
   assert.equal(remindAtOf('+30m', now), now + 30 * 60_000);
-  assert.equal(remindAtOf('+3d', now), now + 72 * H);
-  assert.equal(remindAtOf('+1w', now), now + 168 * H);
+  const nine = (ms: number) => { const d = new Date(ms); d.setHours(9, 0, 0, 0); return d.getTime(); };
+  assert.equal(remindAtOf('+3d', now), nine(now + 72 * H));
+  assert.equal(remindAtOf('+1w', now), nine(now + 168 * H));
+  assert.equal(remindAtOf('+1.5d', now), now + 36 * H);
   assert.equal(remindAtOf('2026-11-24T09:00:00+01:00', now), Date.parse('2026-11-24T09:00:00+01:00'));
   assert.equal(remindAtOf('2020-01-01T09:00:00Z', now), null);
   assert.equal(remindAtOf('tomorrow 9:00', now), new Date(2026, 10, 21, 9).getTime());

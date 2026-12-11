@@ -52,6 +52,24 @@ test('save: creates a note and its index line; the same name updates; the Why go
   assert.match(store.indexText(), /^- \[Merge without asking\]/)
 })
 
+test('save: a description or name with no Latin letters (Bengali, Japanese) gets a stable note- name', () => {
+  const { store } = fresh()
+  const bn = { type: 'user', description: 'ছোট উত্তর পছন্দ করে', body: 'Short replies.' }
+  const r = store.save(bn)
+  assert.match(r.name, /^note-[0-9a-f]{8}$/)
+  assert.equal(store.get(r.name).description, bn.description)
+  assert.match(store.indexText(), new RegExp(`^- \\[ছোট উত্তর পছন্দ করে\\]\\(${r.name}\\.md\\)`, 'm'))
+  assert.equal(store.save({ ...bn, body: 'Very short replies.' }).updated, true, 'the same text updates the same note')
+  const ja = store.save({ type: 'user', description: '日本語のメモ', body: 'Japanese.' })
+  assert.match(ja.name, /^note-[0-9a-f]{8}$/)
+  assert.notEqual(ja.name, r.name)
+  const named = store.save({ type: 'user', name: 'বাংলা-নোট', description: 'A Bengali name', body: 'Named.' })
+  assert.match(named.name, /^note-[0-9a-f]{8}$/)
+  assert.equal(store.save({ type: 'user', name: 'বাংলা-নোট', description: 'A Bengali name', body: 'Renamed.' }).updated, true)
+  assert.equal(store.notes().length, 3)
+  assert.equal(store.save({ type: 'user', description: 'Déjà vu', body: 'Latin.' }).name, 'deja-vu', 'Latin names stay as they were')
+})
+
 test('save refuses: wrong type, no why for feedback, secrets, near duplicates (unless new), too long, too many', () => {
   const { store } = fresh()
   assert.throws(() => store.save({ ...fb, type: 'misc' }), /type must be/)

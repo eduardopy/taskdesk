@@ -50,7 +50,13 @@ object Demo {
         val groups = mutableListOf<Obj>(mutableMapOf("id" to "g1", "name" to "Home", "color" to "#2f855a"), mutableMapOf("id" to "g2", "name" to "Work", "color" to "#2b6cb0"))
         val me: Obj = mutableMapOf("person" to "demo", "name" to "Alice", "multiplayer" to false, "workingChip" to false, "voice" to false, "incognito" to true)
         /** The demo Bot's settings (GET /api/bots reads them; the Bot sheet changes them). */
-        val bot: Obj = mutableMapOf("name" to "Scout", "face" to "🔭", "job" to "Finds new customers on forums and drafts a short reply for each.", "budget" to 50.0, "level" to 1)
+        val bot: Obj = mutableMapOf("name" to "Scout", "face" to "🔭", "job" to "Finds new customers on forums and drafts a short reply for each.", "budget" to 50.0, "level" to 1,
+            "company" to "Acme", "unit" to "Growth / Forums", "team" to listOf("td-bob"), "notify" to "manager")
+        /** A Bot Bob offers to the demo person (a takeover card in its chat, Take it over in its sheet). */
+        val ledger: Obj = mutableMapOf("name" to "Ledger", "face" to "🧾", "job" to "Matches every card payment with its receipt and files both.", "budget" to 20.0, "level" to 1,
+            "company" to "Acme", "unit" to "Finance", "team" to listOf("demo"), "notify" to "manager")
+        /** The people of the demo's Bots (GET /api/people): the Bot sheet shows its People and Owner rows with them. */
+        val people = listOf(mapOf("id" to "demo", "name" to "Alice"), mapOf("id" to "td-bob", "name" to "Bob"), mapOf("id" to "td-carol", "name" to "Carol"))
         val workUntil = mutableMapOf<String, Long>()
         var bugOffers = true
         /** The account the switcher put first; the Connectors page's one broken key, until it is replaced. */
@@ -202,7 +208,7 @@ object Demo {
             (tasks.first { it["id"] == "t2" })["doneTodos"] = listOf(mutableMapOf("i" to 1, "text" to "Sign the VAT form", "at" to now - 600_000))
             todos.add(mutableMapOf("id" to "o4", "text" to "Renew the passport", "at" to now - 9000, "group" to "g1", "done" to true, "doneAt" to now - 86_400_000))
             // A Bot with two routines and a work list (the Bot sheet).
-            task("b1", "🔭 Scout", "docs", 40 * 60_000L, "preview" to "Two new threads worth a reply.", "bot" to mutableMapOf("name" to "Scout"),
+            task("b1", "🔭 Scout", "docs", 40 * 60_000L, "preview" to "Two new threads worth a reply.", "owner" to "demo", "bot" to mutableMapOf("name" to "Scout", "team" to listOf("td-bob")),
                 "workflow" to mutableMapOf("jobs" to listOf(
                     mutableMapOf("cron" to "0 9 * * 1-5", "id" to "bj1", "title" to "Morning scan", "about" to "Reads the forums and drafts replies", "nextRunAt" to at9(1) + 3_600_000L, "last" to mutableMapOf("at" to now - 40 * 60_000, "end" to "report", "text" to "2 new threads")),
                     mutableMapOf("cron" to "0 17 * * 5", "id" to "bj2", "title" to "Weekly summary", "about" to "Sums up the week's leads", "paused" to now - 86_400_000.0),
@@ -213,6 +219,18 @@ object Demo {
                     mutableMapOf("id" to "w3", "title" to "Draft the intro post", "status" to "done", "createdAt" to now - 86_400_000, "updatedAt" to now - 80_000_000, "doneAt" to now - 80_000_000),
                 ))
             events["b1"] = mutableListOf(said("bw1", "Two new threads worth a reply. Drafts are in the work list."))
+            // A Bot Bob hands over to the demo person: the takeover card is only theirs (Cards.proposalShown).
+            task("b2", "🧾 Ledger", "admin", 6 * 60_000L, "preview" to "Take over 🧾 Ledger?", "pending" to "ask", "asking" to true, "owner" to "td-bob",
+                "ownerOffer" to mutableMapOf("to" to "demo", "from" to "td-bob", "at" to now - 6 * 60_000),
+                "bot" to mutableMapOf("name" to "Ledger", "team" to listOf("demo")))
+            events["b2"] = mutableListOf(
+                said("lw1", "Matched 14 card payments with their receipts this week. Two receipts are still missing; I asked the shops."),
+                mutableMapOf("id" to "lw3", "at" to 4, "kind" to "ask", "question" to "Take over 🧾 Ledger?",
+                    "context" to "Bob hands this Bot over to you. It then runs as you, with your accounts and logins; its cards, approvals and to-dos come to you, and Bob leaves it.",
+                    "proposal" to mutableMapOf("kind" to "takeover", "to" to "demo", "from" to "td-bob"),
+                    "options" to listOf(option("Take it over", "reply" to "takeover-yes"), option("No", "reply" to "takeover-no")),
+                    "links" to listOf<Any>(), "commands" to listOf<Any>()),
+            )
         }
     }
 
@@ -255,7 +273,10 @@ object Demo {
                 ),
                 mapOf("id" to "b1", "title" to s.tasks.first { it["id"] == "b1" }["title"], "bot" to s.bot, "spent" to 12.4, "budget" to s.bot["budget"],
                     "budgetState" to "ok", "shipped" to 3, "lastWake" to now - 40 * 60_000, "nextWake" to now + 3_600_000, "aiCost" to 4.2),
-                ))
+                ) + listOfNotNull(s.tasks.firstOrNull { it["id"] == "b2" && it["bot"] != null }?.let { t ->
+                    mapOf("id" to "b2", "title" to t["title"], "bot" to s.ledger, "spent" to 3.0, "budget" to s.ledger["budget"], "budgetState" to "ok", "shipped" to 14,
+                        "lastWake" to now - 6 * 60_000, "nextWake" to now + 5 * 3_600_000, "needsYou" to (t["ownerOffer"] != null))
+                }))
                 // The server browser: a profile, so the Browser tab shows; the live view itself is DemoLive.
                 url == "/api/browser" -> encode(mapOf("enabled" to true, "profiles" to listOf(mapOf("name" to "demo", "state" to "running"))))
                 url == "/api/bug-reports" -> encode(mapOf("sending" to false, "offers" to s.bugOffers, "reports" to s.reports, "repo" to "taskdeskdev/taskdesk", "github" to null))
@@ -265,7 +286,7 @@ object Demo {
                     mapOf("id" to "a2", "email" to "team@example.com", "plan" to "Max", "active" to (s.active == "a2"), "rank" to 1,
                         "usage" to mapOf("fiveHour" to mapOf("pct" to 8, "resetsAt" to now + 4 * 3_600_000), "sevenDay" to mapOf("pct" to 23, "resetsAt" to now + 5 * 86_400_000))),
                 ))
-                url == "/api/people" -> "[]"
+                url == "/api/people" -> encode(s.people)
                 url == "/api/logins" -> logins(s, now)
                 url == "/api/logins/summary" -> encode(mapOf("broken" to if (s.stripeKeyOk) 0 else 1))
                 url == "/api/providers" -> encode(mapOf("providers" to listOf(mapOf("id" to "claude", "kind" to "claude", "name" to "Claude", "ready" to true, "status" to "ok"))))
@@ -383,6 +404,13 @@ object Demo {
                     return encode(mapOf("ok" to true, "newTaskId" to githubTask(s, now, "")))
                 }
                 (b["askId"] as? String)?.let { a -> list.firstOrNull { it["id"] == a }?.set("answered", true) }
+                // A takeover card's buttons (server answerProposal): the Bot changes hands or stays, no agent turn.
+                if (b["text"] == "takeover-yes" || b["text"] == "takeover-no") {
+                    val no = b["text"] == "takeover-no"
+                    if (!no) { t["owner"] = "demo"; s.ledger["team"] = listOf("td-bob") }
+                    t["ownerOffer"] = null; t["pending"] = null; t["asking"] = false; t["updatedAt"] = now
+                    return OK
+                }
                 val text = (b["text"] as? String).orEmpty()
                 // While the agent works, a message waits until it is read (Send now / Cancel under it).
                 val queued = t["busy"] == true && b["mode"] != "wait"
@@ -413,9 +441,18 @@ object Demo {
                 }
             }
             "bot" -> {
+                val info = if (id == "b2") s.ledger else s.bot
                 if (b["off"] == true) { t["bot"] = null; t["title"] = (t["title"] as String).substringAfter(' ') }
-                else for (k in listOf("name", "face", "job", "budget", "level")) b[k]?.let { s.bot[k] = it }
-                (t["bot"] as? MutableMap<String, Any?>)?.set("name", s.bot["name"])
+                else for (k in listOf("name", "face", "job", "budget", "level", "company", "unit", "team", "manager", "notify")) if (k in b) info[k] = b[k]
+                @Suppress("UNCHECKED_CAST") (t["bot"] as? MutableMap<String, Any?>)?.let { it["name"] = info["name"]; it["team"] = info["team"]; it["manager"] = info["manager"]; it["notify"] = info["notify"] }
+                // Hand it over (an offer; the owner again takes it back), as server handover.ts.
+                (b["owner"] as? String)?.let { o -> t["ownerOffer"] = if (o == t["owner"]) null else mutableMapOf("to" to o, "from" to t["owner"], "at" to now) }
+            }
+            "take-bot" -> {
+                // The offer to the demo person: theirs now, or it stays with Bob; the card closes either way.
+                if (b["no"] != true) { t["owner"] = "demo"; s.ledger["team"] = listOf("td-bob") }
+                t["ownerOffer"] = null; t["pending"] = null; t["asking"] = false
+                list.filter { it["kind"] == "ask" && it["answered"] != true }.forEach { it["closed"] = if (b["no"] == true) "Said no" else "Taken over" }
             }
             "pause-job", "resume-job", "run-job" -> {
                 @Suppress("UNCHECKED_CAST") val jobs = ((t["workflow"] as? Map<String, Any?>)?.get("jobs") as? List<Obj>).orEmpty()

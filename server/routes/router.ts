@@ -60,7 +60,7 @@ export function meshName(env = process.env): string | null {
  * stays "offline · view only".
  */
 export function originAllowed(origin: string, hosts: string[], mesh: string | null): boolean {
-  if (/^http:\/\/(127\.0\.0\.1|localhost|[a-z0-9.-]+\.localhost)(:\d+)?$/.test(origin)) return true;
+  if (/^http:\/\/(127\.0\.0\.1|localhost|taskdesk\.localhost)(:\d+)?$/.test(origin)) return true;
   const o = origin.toLowerCase();
   if (mesh && (o === `http://${mesh}` || o === `http://${mesh}:80`)) return true;
   const m = /^https:\/\/([a-z0-9.-]+)(:\d+)?$/.exec(o);

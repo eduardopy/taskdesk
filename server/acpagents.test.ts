@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGENTS, AGENTS_ROOT, AGENT_ID, WRAPPER_MODES, agentEnv, agentSpec, fullAccessCalls, learn, learnedOptions, modelCall, readOnlyCalls, resumeWay, sessionModels, sessionOptions, traitCalls, withConfig, withInstructions, type AcpSession } from './acpagents.ts';
+import { AGENTS, AGENTS_ROOT, AGENT_ID, WRAPPER_MODES, agentEnv, agentSpec, antigravityModel, fullAccessCalls, learn, learnedOptions, lowReasoningCalls, modelCall, readOnlyCalls, resumeWay, sessionModels, sessionOptions, traitCalls, withConfig, withInstructions, type AcpSession } from './acpagents.ts';
 import { ENGINES, can } from './engines.ts';
 import { runAsCommand } from './runas.ts';
 import { AGENT_VENDOR, vendorOf } from '../web/vendors.ts';
@@ -249,4 +249,35 @@ test('probe: one session tells signed in and the models, and the options are lea
   assert.equal(out.signedOut, true);
   delete process.env.TASKDESK_ACP_OPENCODE_BIN;
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Antigravity maps a legacy model variant to its ACP model and effort', () => {
+  const session: AcpSession = {
+    models: {
+      currentModelId: 'gemini-4-neon',
+      availableModels: [{ modelId: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+    },
+  };
+  assert.deepEqual(antigravityModel(session, 'gemini-4-neon-medium'), { model: 'gemini-4-neon', effort: 'medium' });
+  assert.equal(antigravityModel(session, 'gemini-4-neon'), null);
+  assert.equal(antigravityModel(session, 'gemini-4-carbon-medium'), null);
+});
+
+test('lowReasoningCalls: sets a session thought_level to low for short one-shot calls', () => {
+  const session: AcpSession = {
+    configOptions: [
+      {
+        id: 'thought_level',
+        name: 'Thinking Level',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: 'high',
+        options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }],
+      },
+    ],
+  };
+  assert.deepEqual(lowReasoningCalls(session, 's1'), [
+    { method: 'session/set_config_option', params: { sessionId: 's1', configId: 'thought_level', value: 'low' } },
+  ]);
+  assert.deepEqual(lowReasoningCalls({ configOptions: [] }, 's1'), []);
 });

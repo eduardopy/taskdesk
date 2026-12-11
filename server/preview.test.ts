@@ -52,6 +52,12 @@ test('a file gets an address under its folder; the same folder keeps its token',
   assert.ok(JSON.parse(fs.readFileSync(path.join(data, 'previews.json'), 'utf8')).length >= 2);
 });
 
+test('~/ is the home given with the task, not a folder named ~ in the task folder', () => {
+  const viaHome = pv.previewUrlFor({ ...task, home: work }, '~/site/index.html');
+  assert.equal(viaHome, pv.previewUrlFor(task, path.join(work, 'site/index.html')));
+  assert.throws(() => pv.previewUrlFor({ ...task, home: work }, '~/nope.html'), new RegExp(`${path.join(work, 'nope.html')} does not exist`));
+});
+
 test('refused at once: missing files, secrets, a home or / as a whole', () => {
   assert.throws(() => pv.previewUrlFor(task, 'nope.html'), /does not exist/);
   assert.throws(() => pv.previewUrlFor(task, 'site/.env'), /hidden or secret/);

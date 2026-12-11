@@ -538,13 +538,38 @@ export const DE_LOGINS: Record<string, string> = {
   "I'm closing my {cw}": 'Ich klappe meinen {cw} zu',
   'New tasks always start on this server': 'Neue Aufgaben starten immer auf diesem Server',
   'When the server is busy': 'Wenn der Server ausgelastet ist',
-  'A new task or a message to an idle task goes to your computer while the server is busy (CPU over 80 % for 5 min, under 20 % of its memory free) and your computer has room (its CPU and memory under 80 %, fewer than 3 tasks there)':
-    'Eine neue Aufgabe oder eine Nachricht an eine ruhende Aufgabe geht an deinen Computer, solange der Server ausgelastet ist (CPU 5 Min. über 80 %, unter 20 % Speicher frei) und dein Computer Platz hat (CPU und Speicher unter 80 %, weniger als 3 Aufgaben dort)',
+  'A new task or a message to an idle task goes to your computer while the server is busy (CPU over 80 % for 5 min, under 20 % of its memory free) and your computer has room (its CPU and memory under 80 %, fewer tasks there than your limit)':
+    'Eine neue Aufgabe oder eine Nachricht an eine ruhende Aufgabe geht an deinen Computer, solange der Server ausgelastet ist (CPU 5 Min. über 80 %, unter 20 % Speicher frei) und dein Computer Platz hat (CPU und Speicher unter 80 %, weniger Aufgaben dort als dein Limit)',
   'Prefer my computer': 'Meinen Computer bevorzugen',
   'New tasks and messages to idle tasks go to your computer whenever it has room': 'Neue Aufgaben und Nachrichten an ruhende Aufgaben gehen an deinen Computer, wann immer er Platz hat',
   '{tip}. Bots, workflows, browser work and folders with work that is not pushed stay on this server · U':
     '{tip}. Bots, Workflows, Browserarbeit und Ordner mit nicht gepushter Arbeit bleiben auf diesem Server · U',
   'Use my {cw} for tasks': 'Meinen {cw} für Aufgaben nutzen',
+  'Tasks on my {cw} at once': 'Aufgaben gleichzeitig auf meinem {cw}',
+  'Task limit on my {cw}': 'Aufgabenlimit auf meinem {cw}',
+  'No limit': 'Kein Limit',
+  'No task-count limit on your {cw}; its CPU and memory are still checked · − + 0':
+    'Kein Limit für die Aufgabenanzahl auf deinem {cw}; CPU und Speicher werden weiter geprüft · − + 0',
+  'When this many of your tasks work on your {cw}, new ones stay on this server or wait for room. Its CPU and memory are checked too · − + 0':
+    'Wenn so viele deiner Aufgaben auf deinem {cw} arbeiten, bleiben neue auf diesem Server oder warten auf Platz. CPU und Speicher werden auch geprüft · − + 0',
+  'Tasks on my computer at once: {n}': 'Aufgaben gleichzeitig auf meinem Computer: {n}',
+  'Tasks on my computer at once: no limit': 'Aufgaben gleichzeitig auf meinem Computer: kein Limit',
+  'Tasks on my computer at once: no limit.': 'Aufgaben gleichzeitig auf meinem Computer: kein Limit.',
+  'No task-count limit; its CPU and memory are still checked': 'Kein Limit für die Aufgabenanzahl; CPU und Speicher werden weiter geprüft',
+  'Tasks on my computer at once: more': 'Aufgaben gleichzeitig auf meinem Computer: mehr',
+  'Tasks on my computer at once: fewer': 'Aufgaben gleichzeitig auf meinem Computer: weniger',
+  'Tasks on my computer at once: {n}.': 'Aufgaben gleichzeitig auf meinem Computer: {n}.',
+  'Its CPU and memory are checked too': 'CPU und Speicher werden auch geprüft',
+  'At least 1': 'Mindestens 1',
+  'Tasks on my computer at once: fewer, more, or no limit': 'Aufgaben gleichzeitig auf meinem Computer: weniger, mehr oder kein Limit',
+  'Fewer': 'Weniger',
+  'Fewer · −': 'Weniger · −',
+  'More · +': 'Mehr · +',
+  'Retry failed browser steps on my {cw}': 'Fehlgeschlagene Browser-Schritte auf meinem {cw} erneut versuchen',
+  'Retry failed browser steps on my {cw}: on': 'Fehlgeschlagene Browser-Schritte auf meinem {cw} erneut versuchen: an',
+  'Retry failed browser steps on my {cw}: off': 'Fehlgeschlagene Browser-Schritte auf meinem {cw} erneut versuchen: aus',
+  'On (default): when the server browser hits a captcha, bot check, or anything else that fails there and your {cw} is online, agents retry it on your {cw} before asking you':
+    'An (Standard): Stößt der Server-Browser auf ein Captcha, eine Bot-Prüfung oder etwas anderes, das dort nicht klappt, und dein {cw} ist online, versuchen Agenten es zuerst auf deinem {cw}, bevor sie dich fragen',
   // Final sweep: web/pwapps.tsx app names
   "Apple Passwords": "Apple Passwörter",
   // web/Mac.tsx: a computer that waits for the OK in the sidebar
@@ -579,4 +604,17 @@ export const DE_LOGINS: Record<string, string> = {
   'Give phone {n} vaults': 'Handy {n} Tresore geben',
   "Make this computer's key for your vaults (Secure Enclave) · C": 'Den Schlüssel dieses Computers für deine Tresore erzeugen (Secure Enclave) · C',
   '“Asks you” and “Never for agents” need a device that holds their key: set up this computer above, or the phone app (Settings › Protected).': '„Fragt dich“ und „Nie für Agenten“ brauchen ein Gerät, das ihren Schlüssel hat: richte oben diesen Computer ein oder die Handy-App (Einstellungen › Geschützt).',
+  'Protected Google client saved. You can now add your Google account on your phone under Settings › Protected.': 'Geschützter Google-Client gespeichert. Du kannst dein Google-Konto jetzt am Handy unter Einstellungen › Geschützt hinzufügen.',
+  'Protected Google client removed.': 'Geschützter Google-Client entfernt.',
+  'Protected Google': 'Geschütztes Google',
+  'Needs your own Google OAuth client on this server (takes effect at once)': 'Braucht einen eigenen Google-OAuth-Client auf diesem Server (wirkt sofort)',
+  'Hide steps': 'Schritte ausblenden',
+  'A Taskdesk task creates the Google OAuth client with you': 'Eine Taskdesk-Aufgabe legt den Google-OAuth-Client mit dir an',
+  'and create or pick a project.': 'und erstelle oder wähle ein Projekt.',
+  'Enable the APIs you want: Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets, Google Slides.': 'Aktiviere die gewünschten APIs: Gmail, Google Kalender, Google Drive, Google Docs, Google Tabellen, Google Präsentationen.',
+  'Under Google Auth Platform › Audience, pick External and add your Google account as a test user (or publish the app).': 'Wähle unter Google Auth Platform › Zielgruppe „Extern“ und füge dein Google-Konto als Testnutzer hinzu (oder veröffentliche die App).',
+  'Under Clients › Create client, pick iOS and enter bundle ID': 'Wähle unter Clients › Client erstellen „iOS“ und gib die Bundle-ID ein',
+  'Google OAuth client ID': 'Google-OAuth-Client-ID',
+  'Protected Google is not set up on this server yet. Ask an admin to add a Google OAuth client here.': 'Geschütztes Google ist auf diesem Server noch nicht eingerichtet. Bitte eine Admin-Person, hier einen Google-OAuth-Client hinzuzufügen.',
+  'Protected Google client': 'Geschützter Google-Client',
 };

@@ -13,7 +13,8 @@ It is an option next to Tailscale, not instead of it. A server can run both; a p
  │   → http://127.0.0.1:N   │   WireGuard        │   coordination + relay (DERP), Let's Encrypt cert   │
  │ taskdesk-net (mesh/, Go) │ ═════════════════► │ taskdesk-mesh  (tailscaled, userspace, tag:taskdesk)│
  │   userspace node + proxy │   direct or relay  │   serve :80   → /run/taskdesk/http.sock (web + API) │
- └──────────────────────────┘                    │   serve :5272 → 127.0.0.1:5272 (phone listener)     │
+ │   + loopback SSH forward │                    │   serve :5272 → 127.0.0.1:5272 (phone listener)     │
+ └──────────────────────────┘                    │   serve :22   → 127.0.0.1:22 (sshd, key-only)       │
                                                  └─────────────────────────────────────────────────────┘
 ```
 
@@ -41,7 +42,7 @@ A device leaves with Remove on that page (`DELETE /api/mesh/devices/:id`, own de
 
 All apps use the same Go code (`mesh/meshclient`):
 
-1. Keep one state folder per server (the node's keys; the join key is needed only the first time). A new join code (another person, or the same one again) always starts a new node in an empty folder: tsnet ignores a join key while its folder holds a node, and Headscale then had two nodes of one machine key, the new one never online (#1112). The node it replaces leaves the network first where it can (`taskdesk-net --logout`, `meshclient.Logout`: Headscale expires it); the phone apps delete the old folder on a new pairing.
+1. Keep one state folder per server (the node's keys; the join key is needed only the first time). A new join code (another person, or the same one again) always starts a new node in an empty folder: tsnet ignores a join key while its folder holds a node, and Headscale then had two nodes of one machine key, the new one never online (#1112). The running connection stays up while the new node joins (on a proxy port of its own) and ends only once the join worked: a used or expired code, or no network, leaves the person connected as before. The node it replaces then leaves the network where it can (`taskdesk-net --logout`, `meshclient.Logout`: Headscale expires it); the phone apps delete the old folder on a new pairing.
 2. Start the node: the desktop app runs `taskdesk-net --control <control> --state <dir> --target <target> --hostname <device> --authkey-stdin` and writes the key as the first line of its stdin; the phone apps call `mobile.Start(control, key, stateDir, hostname, target)` (gomobile). Both answer `{"listen":"127.0.0.1:<port>","secret":"<hex>","ip":"100.x.y.z"}`.
 3. Talk to `http://127.0.0.1:<port>`. Every request carries the secret: the header `X-Taskdesk-Net`, or for the desktop app's page a cookie the proxy sets once the app opens `/?taskdesk-net=<secret>`. Without it the proxy answers 403, with another `Host` 421: another program on the device or a web page in the browser cannot use the person's identity. `http://127.0.0.1` is a secure context, so passkeys, the microphone and notifications work in the desktop app without a certificate.
 4. The proxy rewrites `Host`, an `Origin`/`Referer` of its own address and `Location` headers to the server's name, drops any `Tailscale-*` header and the secret, and streams (server-sent events, WebSockets).

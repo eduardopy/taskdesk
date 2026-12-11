@@ -303,7 +303,15 @@ export function remindAtOf(at: string, nowMs = Date.now()): number | null {
     const n = Number(rel[1]);
     const unit = rel[2].toLowerCase();
     const ms = unit === 'w' ? 7 * DAY : unit === 'd' ? DAY : unit === 'h' ? HOUR : 60_000;
-    return n > 0 ? nowMs + Math.round(n * ms) : null;
+    if (!(n > 0)) return null;
+    // Whole days or weeks land at 9:00 that day, not at the clock time of the click (+1w at 17:49 is a week from now
+    // at 9:00); minutes and hours count from the click.
+    if ((unit === 'd' || unit === 'w') && Number.isInteger(n)) {
+      const d = new Date(nowMs + n * ms);
+      d.setHours(9, 0, 0, 0);
+      return d.getTime();
+    }
+    return nowMs + Math.round(n * ms);
   }
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)) {
     const t = Date.parse(s);

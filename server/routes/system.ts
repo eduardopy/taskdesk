@@ -17,9 +17,10 @@ import { claudeInstalled } from '../claudebin.ts';
 import { activeAccount, chromeProfiles, cliLogin, connections, hasKit } from '../accounts.ts';
 import { broadcast, createTask, getEvents, getTask, listTasks } from '../store.ts';
 import { readRoutes, routeOutcomes } from '../routelog.ts';
-import { cleanup, dictationStatus, finishText, guessLanguage, transcribe } from '../dictate.ts';
+import { boxDraftOf, cleanup, dictationStatus, finishText, guessLanguage, transcribe } from '../dictate.ts';
+import { applySnippets, spokenMarks } from '../dictformat.ts';
 import { languagesOf, speechPrefs } from '../speech/prefs.ts';
-import { saveVoice } from '../voice.ts';
+import { saveVoice, voiceOf, voiceText } from '../voice.ts';
 import { openTerminal } from '../terminal.ts';
 import { botsShown, getSettings, userName } from '../settings.ts';
 import { systemFixPrompt } from '../prompts.ts';
@@ -264,15 +265,18 @@ export function register(router: Router) {
     const { parts, method } = route(req, url);
     if (parts[1] === 'dictate' && parts[2] === 'cleanup' && method === 'POST') {
       const body = await readBody(req);
+      const prefs = speechPrefs(ctx.person);
       let text = String(body.text ?? '').slice(0, 20000);
       // `finish`: text made on the person's device (Apple Speech on their Mac or phone): it gets the fixes every engine
-      // here gets first (their dictionary, filler words), then the clean-up.
-      if (body.finish === true) text = finishText(text, speechPrefs(ctx.person), /^[a-z]{2,3}$/.test(String(body.language)) ? String(body.language) : 'auto');
-      if (body.polish === false) return json(res, 200, { text });
+      // here gets first (their dictionary, filler words, spoken marks), then the clean-up and snippets.
+      if (body.finish === true) text = finishText(text, prefs, /^[a-z]{2,3}$/.test(String(body.language)) ? String(body.language) : 'auto');
+      else text = spokenMarks(text);
+      const withSnippets = (t: string) => (prefs.snippets.length ? applySnippets(t, prefs.snippets).text : t);
+      if (body.polish === false) return json(res, 200, { text: withSnippets(text) });
       try {
-        return json(res, 200, { text: await cleanup(text, ctx.person) });
+        return json(res, 200, { text: await cleanup(text, ctx.person, boxDraftOf(body.before, body.after)) });
       } catch (e) {
-        return json(res, 503, { error: (e as Error).message, text });
+        return json(res, 503, { error: (e as Error).message, text: withSnippets(text) });
       }
     }
     // A voice message (voice.ts): saved and transcribed in the background; the reply or new task carries its id.
@@ -287,10 +291,17 @@ export function register(router: Router) {
       if (!dictationStatus(ctx.person).installed) return json(res, 503, { error: 'Speech to text is not set up on this Taskdesk.' });
       if (!getSettings().voice) return json(res, 403, { error: 'Voice input is off (Settings › Behavior).' });
       try {
-        return json(res, 200, saveVoice(Buffer.concat(chunks), ctx.person, url.searchParams.get('lang') ?? 'auto'));
+        // `before`/`after`: the box's text around the cursor (dictation into a box), for the clean-up.
+        return json(res, 200, saveVoice(Buffer.concat(chunks), ctx.person, url.searchParams.get('lang') ?? 'auto', boxDraftOf(url.searchParams.get('before'), url.searchParams.get('after'))));
       } catch (e) {
         return json(res, 400, { error: (e as Error).message });
       }
+    }
+    // The text of a recording for the person's own reply box (dictated, not sent yet): waits up to 50 s, then says
+    // pending and the app asks again. Only the person who recorded it.
+    if (parts[1] === 'voice' && parts[3] === 'text' && !parts[4] && method === 'GET') {
+      if (!voiceOf(parts[2], ctx.person)) return json(res, 404, { error: 'This recording is not here (record it again).' });
+      return json(res, 200, await voiceText(parts[2]));
     }
     if (parts[1] === 'dictate' && !parts[2]) {
       // `installed` is false while the person turned voice input off: every client then hides its mic and keys

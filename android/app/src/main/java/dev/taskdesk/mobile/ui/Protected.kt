@@ -217,7 +217,7 @@ fun ProtectedScreen(vm: VaultModel, onBack: () -> Unit) {
             }
         }
         item {
-            Foot(if (pg.providers.isEmpty()) tr("Taskdesk on the server has no sign-in set up for protected accounts yet.")
+            Foot(if (pg.providers.isEmpty()) tr("Taskdesk on the server has no sign-in set up for protected accounts yet. An admin can add a Google client in Taskdesk › Connectors.")
             else tr("Each one is a connector like the others, with all its tools. The sign-in stays on this phone, behind your fingerprint or face; every task needs your approval here first."))
         }
         val past = pg.grants.filter { it.state != "pending" && it.state != "active" }.take(10)

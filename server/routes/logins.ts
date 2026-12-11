@@ -7,9 +7,10 @@
 //                               server has no public name (then the answer has loopback: true)
 //   POST /api/logins/finish     { name, url } → { ok, error? }: the desktop app hands over what its listener got
 //   POST /api/logins/check      { connector } | { service, name } → the check, and the page again
-//   POST /api/logins/secret     { service, name, value } → stores it (value on the kit's stdin), checks it
+//   POST /api/logins/secret       { service, name, value } → stores it (value on the kit's stdin), checks it
+//   POST /api/logins/vault-client { provider, clientId? } → admin sets or clears the server's protected-account OAuth client
 // Single-user Taskdesk has no per-person kit: { available: false }.
-import { actingPerson } from '../authz.ts';
+import { actingPerson, isAdmin } from '../authz.ts';
 import type http from 'node:http';
 import type { Router } from './router.ts';
 import { json, readBody, route } from './router.ts';
@@ -21,13 +22,14 @@ import { lastLogins, markAppLogin, refreshLogins } from '../logins.ts';
 import { forgetPersonServers } from '../mcp.ts';
 import { NO_SIGNIN_HOST, publicHost, signinRedirect } from './connectors.ts';
 import { googleTicket } from '../googlesignin.ts';
+import { setVaultClient, vaultClientsState } from '../vault.ts';
 
 function me(ctx: Ctx): Person | null {
   if (!isMultiplayer()) return null;
   return actingPerson(ctx) ?? null;
 }
 const fail = (res: http.ServerResponse, e: unknown) => json(res, e instanceof KitError && e.code === null ? 400 : 502, { error: e instanceof Error ? e.message : String(e) });
-const page = async (p: Person) => ({ available: true, ...(await refreshLogins(p, { notify: false })) });
+const page = async (p: Person, ctx: Ctx) => ({ available: true, ...(await refreshLogins(p, { notify: false })), vaultClients: { canEdit: isAdmin(ctx), ...vaultClientsState() } });
 
 export function register(router: Router) {
   router.add(async (ctx, req, res, url) => {
@@ -38,7 +40,7 @@ export function register(router: Router) {
     if (!p) return json(res, 403, { error: 'Forbidden' });
     const what = parts[2];
     try {
-      if (!what && method === 'GET') return json(res, 200, await page(p));
+      if (!what && method === 'GET') return json(res, 200, await page(p, ctx));
       if (what === 'summary' && method === 'GET') {
         const l = lastLogins(p.id) ?? (await refreshLogins(p, { notify: false }));
         return json(res, 200, { broken: l.broken.length, at: l.at });
@@ -86,10 +88,10 @@ export function register(router: Router) {
         const body = await readBody(req);
         if (typeof body.connector === 'string') {
           const r = await checkConnector(p, body.connector);
-          return json(res, 200, { result: r, ...(await page(p)) });
+          return json(res, 200, { result: r, ...(await page(p, ctx)) });
         }
         const r = await checkSecretItem(p, String(body.service ?? ''), String(body.name ?? ''));
-        return json(res, 200, { result: r, ...(await page(p)) });
+        return json(res, 200, { result: r, ...(await page(p, ctx)) });
       }
       if (what === 'secret' && method === 'POST') {
         const body = await readBody(req, 128 * 1024);
@@ -99,7 +101,17 @@ export function register(router: Router) {
         forgetPersonServers(p.id);
         // A check right away when one is known (no value in the answer either way).
         const r = await checkSecretItem(p, service, name).catch(() => null);
-        return json(res, 200, { ok: true, ...(r ? { result: r } : {}), ...(await page(p)) });
+        return json(res, 200, { ok: true, ...(r ? { result: r } : {}), ...(await page(p, ctx)) });
+      }
+      if (what === 'vault-client' && method === 'POST') {
+        if (!isAdmin(ctx)) return json(res, 403, { error: 'Only an admin can change the server OAuth client.' });
+        const body = await readBody(req);
+        try {
+          setVaultClient(body.provider, body.clientId ?? null);
+        } catch (e) {
+          return json(res, 400, { error: e instanceof Error ? e.message : String(e) });
+        }
+        return json(res, 200, { ok: true, ...(await page(p, ctx)) });
       }
     } catch (e) {
       return fail(res, e);

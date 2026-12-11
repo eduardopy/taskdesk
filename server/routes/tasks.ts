@@ -49,10 +49,10 @@ import { activity, byOf, refOf } from '../activity.ts';
 import { addJob, checkCron, normalizeCron } from '../addjob.ts';
 import { botFrom, botTitle, LEVELS, raisesBudget } from '../bots.ts';
 import { applyWork, sortWork } from '../worklist.ts';
-import { declineHandover, handoverOffer, takeHandover } from '../handover.ts';
+import { answerTakeover, declineHandover, handoverOffer, syncOfferCard, takeHandover } from '../handover.ts';
 import { remindAtOf } from '../../web/when.ts';
 import { priorityFor, priorityLeft } from '../../web/priority.ts';
-import { claimVoice, joinVoice, voiceOf, voiceResult, voiceTask } from '../voice.ts';
+import { claimVoice, joinVoice, voiceOf, voiceResult, voiceTask, type VoiceRef } from '../voice.ts';
 import { claudeCodeReply } from '../movedsignin.ts';
 
 /** What a request to /api/tasks/<id>/<action> does, for authz.ts. */
@@ -308,9 +308,13 @@ function actionOf(method: string, action: string | undefined, body: Record<strin
  * A person's message to a task. Multiplayer: the event records who wrote it (`by: 'person'`, `person`), so the chat
  * can say "answered by …"; a message from an agent or the system counts as the task owner's, as before.
  */
-export function sendAs(ctx: Ctx, taskId: string, text: string, mode: 'wait' | 'continue', askId?: string, explain?: string, voice?: { id: string; seconds: number }, hold?: Promise<unknown>) {
+export function sendAs(ctx: Ctx, taskId: string, text: string, mode: 'wait' | 'continue', askId?: string, explain?: string, voice?: VoiceRef, hold?: Promise<unknown>) {
   return send(taskId, text, mode, 'person', askId, { person: actorPerson(ctx) ?? null, explain, ...(voice ? { voice } : {}), ...(hold ? { hold } : {}) });
 }
+
+/** `voiceText`: dictated text sent before it was ready (the reply box's Send while transcribing); shown as a plain
+ *  message, no audio. */
+const asText = (v: VoiceRef | null, on: boolean): VoiceRef | null => (v && on ? { ...v, asText: true } : v);
 
 const found0 = (taskId: string, askId: string) => getEvents(taskId).find((e): e is AskEv => e.id === askId && e.kind === 'ask');
 
@@ -506,6 +510,8 @@ export async function answerDraft(ctx: Ctx, task: Task, card: AskEv, post: boole
 
 async function answerProposal(ctx: Ctx, task: Task, card: AskEv, choice: string, reportNote = '', client?: unknown): Promise<{ status: number; body: unknown }> {
   const p = card.proposal!;
+  // A Bot offered to the person (handover.ts): their own click takes it over or says no; the card closes with the offer.
+  if (p.kind === 'takeover') return answerTakeover(ctx, task, card.id, choice);
   const owner = task.owner ?? null;
   const notOwner = isMultiplayer() && owner !== ctx.person;
   if (p.kind === 'bug') {
@@ -757,7 +763,7 @@ export function register(router: Router) {
         const autoFolder = String(body.cwd ?? '').trim() === AUTO_FOLDER;
         const cwd = autoFolder ? (me ? personHome(me) : os.homedir()) : expandHome(String(body.cwd ?? '').trim(), me ? personHome(me) : undefined);
         // A voice message as the task (voice.ts): the task starts now, its text comes with the transcript.
-        const voice = body.voice === undefined ? null : voiceOf(body.voice, ctx.person);
+        const voice = body.voice === undefined ? null : asText(voiceOf(body.voice, ctx.person), body.voiceText === true);
         if (body.voice !== undefined && !voice) return json(res, 400, { error: 'This recording is not here (record it again).' });
         if (voice) {
           const sent = voiceTask(voice.id);
@@ -944,7 +950,7 @@ export function register(router: Router) {
           // "Option + note": an option picked with the person's own text along ("EU, but keep the backups in the US").
           const note = typeof body.note === 'string' ? body.note.trim() : '';
           // A voice message (voice.ts): sent now, the agent reads it with its transcript.
-          const voice = body.voice === undefined ? null : voiceOf(body.voice, ctx.person);
+          const voice = body.voice === undefined ? null : asText(voiceOf(body.voice, ctx.person), body.voiceText === true);
           if (body.voice !== undefined && !voice) return json(res, 400, { error: 'This recording is not here (record it again).' });
           if (voice) {
             if (byOf(ctx, task.id).foreign) return json(res, 400, { error: 'Only the person sends voice messages.' });
@@ -1134,7 +1140,7 @@ export function register(router: Router) {
           // A task that waits for a usage limit goes on at once on the new model.
           if (task.pending === 'limit' && !isRunning(task.id)) {
             updateTask(task.id, { limitResetsAt: null });
-            void send(task.id, `${userName()} moved this task to ${modelLabel(p, model)} after the usage limit. Continue where you stopped.`, 'continue', 'system');
+            void send(task.id, `${userName()} moved this task to ${modelLabel(p, model)}${task.limitNoModel ? '' : ' after the usage limit'}. Continue where you stopped.`, 'continue', 'system');
           }
           return json(res, 200, { ok: true });
         }
@@ -1328,6 +1334,7 @@ export function register(router: Router) {
           if (body.off === true) {
             if (task.bot) activity(task.id, 'schedule', `No longer a Bot (was ${task.bot.name})`, { by: byOf(ctx, task.id) });
             updateTask(task.id, { bot: null, ownerOffer: null });
+            syncOfferCard(task.id);
             dropStaleGrants({ ...task, bot: null });
             return json(res, 200, { ok: true, bot: null });
           }
@@ -1373,7 +1380,10 @@ export function register(router: Router) {
           if (!was) makeBotDir(task, bot.dir);
           // An offer that no longer fits (its person left the team) ends; a new one goes out after the save worked.
           const offered = getTask(task.id)?.ownerOffer;
-          if (offered && !offered.taken && !bot.team?.includes(offered.to)) updateTask(task.id, { ownerOffer: null });
+          if (offered && (!offered.taken || offered.bot) && !bot.team?.includes(offered.to)) {
+            updateTask(task.id, { ownerOffer: null });
+            syncOfferCard(task.id);
+          }
           if (wantOwner) {
             const offer = handoverOffer(ctx, getTask(task.id)!, wantOwner);
             if ('error' in offer) return json(res, offer.status, { error: `Saved, but not handed over: ${offer.error}` });
@@ -1667,6 +1677,72 @@ export async function startGithubReport(ctx: Ctx, report: Report, from?: Task | 
 
 /** The report of a manual "Take it to GitHub" from the report dialog. */
 export const githubReportOf = (input: BuildInput) => buildReport({ ...input, include: { ...input.include, screenshot: false }, screenshot: null });
+
+/** Starts a new task from a verified incoming webhook (server/routes/webhooks.ts). */
+export async function startTaskFromWebhook(
+  ctx: Ctx,
+  opts: { title?: string; prompt: string; cwd?: string; note: string; webhookName: string },
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const me = ctxPerson(ctx);
+  if (ctx.person !== null && !me) return { status: 403, body: { error: 'Webhook owner is not a person of this server.' } };
+  const home = me ? personHome(me) : os.homedir();
+  const cwd = opts.cwd ? expandHome(opts.cwd, home) : home;
+  if (me && !insideHome(me, cwd)) return { status: 400, body: { error: 'Folder must be inside the person\'s home folder.' } };
+  let isDir = false;
+  try {
+    isDir = fs.statSync(cwd).isDirectory();
+  } catch {
+    isDir = false;
+  }
+  if (!isDir) return { status: 400, body: { error: 'This folder does not exist.' } };
+
+  const use = getSettings().use;
+  const def = defaultProvider(currentPerson());
+  const start = autoStart(currentPerson());
+  const auto = !!start && !use;
+  const provider = auto ? start!.provider : (use?.provider || def.provider);
+  if (!listProviders().some((p) => p.id === provider)) {
+    return { status: 400, body: { error: `No provider "${provider}" is configured.` } };
+  }
+  const model = auto ? start!.model : await modelFor(getProvider(provider), provider === use?.provider ? use.model : undefined);
+  if (model === null) return { status: 400, body: { error: `Pick a model for ${getProvider(provider).name} first.` } };
+
+  const rawPlace = me ? 'mac' : String(getSettings().place || 'mac');
+  const place = rawPlace !== AUTO && listPlaces().some((x) => x.id === rawPlace) ? rawPlace : 'mac';
+  const task = createTask({
+    prompt: opts.prompt,
+    cwd,
+    provider,
+    model,
+    ...(opts.title ? { title: opts.title.slice(0, 90) } : {}),
+    ...(auto ? { route: { pick: 'pending' } as const } : {}),
+    ...(place !== 'mac' ? { place } : {}),
+    ...origin(ctx),
+  });
+  updateTask(task.id, { notes: [opts.note] });
+  addEvent(task.id, { kind: 'status', text: `Started by incoming webhook “${opts.webhookName}”.` });
+  void sendAs(ctx, task.id, opts.prompt, 'continue');
+  if (!opts.title) void summarize(task.id);
+  return { status: 201, body: { ok: true, taskId: task.id, created: true } };
+}
+
+/** Sends a message from a verified incoming webhook to an existing task (server/routes/webhooks.ts). */
+export function replyTaskFromWebhook(
+  ctx: Ctx,
+  taskId: string,
+  opts: { prompt: string; webhookName: string },
+): { status: number; body: Record<string, unknown> } {
+  const task = getTask(taskId);
+  if (!task) return { status: 404, body: { error: 'No such task.' } };
+  if (!can(ctx, task, 'reply')) return { status: 403, body: { error: deniedMessage(task, 'reply') } };
+  if (task.incognito) return { status: 400, body: { error: 'Incoming webhooks cannot send messages to an incognito task.' } };
+  if (task.status === 'archived' || task.remindAt) {
+    updateTask(task.id, { status: task.status === 'archived' ? 'input' : task.status, remindAt: null });
+  }
+  activity(task.id, 'reply', `Incoming webhook “${opts.webhookName}”`);
+  void sendAs(ctx, task.id, opts.prompt, 'continue');
+  return { status: 200, body: { ok: true, taskId: task.id, created: false } };
+}
 
 /** Why a message that starts with a command ("/compact", a skill) may not go into this task's session, or ''. Claude
  *  Code runs such a message as the command, so only who may change the task (its owner) sends one. A teammate's

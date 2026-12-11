@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultKeyName, inferProvider, nearAddress, needsKey, parseCodexRateLimits, parseOpenRouterUsage, withCustomKey, type Provider } from './providers.ts';
+import { accountOf, defaultKeyName, inferProvider, nearAddress, needsKey, parseCodexRateLimits, parseOpenRouterUsage, withCustomKey, type Provider } from './providers.ts';
 
 const claude: Provider = { id: 'claude', kind: 'claude', name: 'Claude', models: ['opus', 'sonnet'] };
 const openrouter: Provider = { id: 'openrouter', kind: 'openrouter', name: 'OpenRouter', models: ['moonshotai/kimi-k3.1-pro', 'shared/model'] };
@@ -149,4 +149,14 @@ test('keyHelperCommand: the key store each platform has, quoted for the shell Cl
   assert.equal(win, '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\Ann Lee\\.taskdesk\\app\\kit\\bin\\taskdesk" secret get OPENROUTER_API_KEY');
   assert.doesNotMatch(win, /'/);
   assert.throws(() => keyHelperCommand({ ...base, key: 'bad; rm -rf /', platform: 'linux', keychain: true, node: 'n', kit: 'k' }));
+});
+
+test('accountOf: every Codex or Antigravity provider but the first is an account of its own', () => {
+  assert.equal(accountOf({ id: 'codex', kind: 'codex' }), undefined);
+  assert.equal(accountOf({ id: 'codex-2', kind: 'codex' }), 'codex-2');
+  assert.equal(accountOf({ id: 'antigravity', kind: 'antigravity' }), undefined);
+  assert.equal(accountOf({ id: 'antigravity-3', kind: 'antigravity' }), 'antigravity-3');
+  assert.equal(accountOf({ id: 'openrouter-2', kind: 'openrouter' }), undefined);
+  assert.equal(accountOf({ id: 'kiro-2', kind: 'acp' }), undefined);
+  assert.equal(accountOf({ id: 'codex-fb', kind: 'codex' }), undefined, 'an id the add call does not make keeps the own sign-in');
 });

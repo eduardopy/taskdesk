@@ -9,7 +9,7 @@ on:
   # After the merge: every shot (PRs take only the checked ones, scripts/ios-shots.sh SHOTS_SET).
   push:
     branches: [master]
-    paths: ['ios/**', 'mesh/**', 'scripts/mesh-ios.sh', 'scripts/mesh-go.sh', 'web/view.cases.json', 'web/connection.cases.json', 'web/picker.cases.json', 'web/quote.cases.json', 'web/voicebubble.cases.json', 'web/serverinfo.cases.json', 'web/care.cases.json', 'web/plan.cases.json', 'web/sharetargets.cases.json', 'server/shown.cases.json', 'server/mobile.ts', 'server/browser.ts', 'scripts/ios-shots.sh', 'native/applespeech.swift', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'mesh/**', 'scripts/mesh-ios.sh', 'scripts/mesh-go.sh', 'web/view.cases.json', 'web/connection.cases.json', 'web/picker.cases.json', 'web/quote.cases.json', 'web/multiask.cases.json', 'web/voicebubble.cases.json', 'web/serverinfo.cases.json', 'web/care.cases.json', 'web/plan.cases.json', 'web/issues.cases.json', 'web/sharetargets.cases.json', 'web/takeover.cases.json', 'server/shown.cases.json', 'server/mobile.ts', 'server/browser.ts', 'scripts/ios-shots.sh', 'native/applespeech.swift', '.github/workflows/ios.yml']
 
 permissions:
   contents: read
@@ -22,11 +22,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  pick:
+    name: Pick the Mac
+    # A team Mac (self-hosted, label td-mac) while one is online and idle: the label mac-runner:ready on the
+    # status issue #975, set by scripts/mac-runners/status.sh. Else GitHub's macOS runner (5 for the organization).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      issues: read
+    outputs:
+      mac: ${{ steps.pick.outputs.mac }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mac=github
+          if gh api "repos/${{ github.repository }}/issues/975/labels" --jq '.[].name' | grep -qx 'mac-runner:ready'; then mac=td-mac; fi
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"; echo "iOS builds on: $mac"
+
   build:
     name: Build and screenshots
-    # Depot's macOS 26 runner (Xcode 26.6) in the maintainers' repository, GitHub's macos-26 for fork PRs.
+    needs: pick
+    # A team Mac when pick found one (scripts/mac-runners/README.md); else Depot's macOS 26 runner (Xcode 26.6) in
+    # the maintainers' repository, GitHub's macos-26 for fork PRs and with vars.RUNNERS = github.
     # The TestFlight upload stays on GitHub's Xcode 27 image (testflight.yml), so it still builds with the iOS 27 SDK.
-    runs-on: ${{ vars.RUNNERS != 'github' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-macos-26' || 'macos-26' }}
+    runs-on: ${{ needs.pick.outputs.mac == 'td-mac' && 'td-mac' || (vars.RUNNERS != 'github' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-macos-26' || 'macos-26') }}
     # GitHub's macos-26 (vars.RUNNERS = github) takes about 24 min for the build alone; 25 cut every run off in the tests.
     timeout-minutes: 50
     env:
@@ -39,7 +60,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: brew install xcodegen
+      # A team Mac's CI user does not own Homebrew: xcodegen is installed there already.
+      - run: command -v xcodegen >/dev/null || brew install xcodegen
       - name: Apple speech helper (native/applespeech.swift)
         # The Mac's on-device speech to text (server/speech/apple.ts). Built like install.sh and the Mac app build it
         # (scripts/desktop-mac.mjs: macOS 12 target, so its availability checks must hold); this runner has Xcode 26.
@@ -90,7 +112,13 @@ jobs:
           DEV="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone 16") or x["name"].startswith("iPhone 17")))')"
           # The build above already built the tests (build-for-testing): no second build of the app here.
           xcodebuild test-without-building -project Taskdesk.xcodeproj -scheme Taskdesk -destination "id=$DEV" -derivedDataPath build \
-            -only-testing:TaskdeskTests -quiet
+            -only-testing:TaskdeskTests -testLanguage en -testRegion US -quiet
+      - name: Phone connection UI tests (#1058 layer 4)
+        working-directory: ios
+        run: |
+          DEV="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone 16") or x["name"].startswith("iPhone 17")))')"
+          xcodebuild test-without-building -project Taskdesk.xcodeproj -scheme Taskdesk -destination "id=$DEV" -derivedDataPath build \
+            -only-testing:TaskdeskUITests/PhoneConnectionUITests -testLanguage en -testRegion US -quiet
       - name: Screenshots
         # A PR: only the shots that are checked (about 1 min), unless it has the label ios-shots. master: all of them.
         env:

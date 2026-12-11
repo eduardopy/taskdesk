@@ -86,7 +86,67 @@ export type ProviderConfig = {
   authorizeExtra: Record<string, string>;
 };
 
-/** The providers this server is set up for (their client IDs in the environment). */
+/** Saved OAuth client IDs configured by an admin from the app (vault.json), used when no env var overrides them. */
+export type VaultClientSource = 'env' | 'saved' | 'cloud' | 'off' | null;
+export type VaultClientInfo = {
+  configured: boolean;
+  source: VaultClientSource;
+  clientId?: string;
+  bundleId: string;
+};
+export type VaultClientsState = Record<ProviderId, VaultClientInfo>;
+
+const GOOGLE_CLIENT_ID = /^[a-z0-9][a-z0-9._-]{4,180}\.apps\.googleusercontent\.com$/i;
+const MICROSOFT_CLIENT_ID = /^[0-9a-f-]{8,64}$/i;
+
+function savedClient(provider: ProviderId): string {
+  return load().clients?.[provider]?.trim() || '';
+}
+
+/** Status of the server's protected-account OAuth clients (for Connectors guided setup). */
+export function vaultClientsState(env: NodeJS.ProcessEnv = process.env): VaultClientsState {
+  const bundleId = env.TASKDESK_APNS_TOPIC?.trim() || 'dev.taskdesk.mobile';
+  const info = (id: ProviderId, envVal: string | undefined, cloudVal: string | null | undefined): VaultClientInfo => {
+    const raw = envVal?.trim() || '';
+    if (raw.toLowerCase() === 'off') return { configured: false, source: 'off', bundleId };
+    if (raw) return { configured: true, source: 'env', clientId: raw, bundleId };
+    const own = savedClient(id);
+    if (own) return { configured: true, source: 'saved', clientId: own, bundleId };
+    const cloud = cloudVal?.trim() || '';
+    if (cloud) return { configured: true, source: 'cloud', bundleId };
+    return { configured: false, source: null, bundleId };
+  };
+  return {
+    google: info('google', env.TASKDESK_VAULT_GOOGLE_CLIENT_ID, googleClient(env)?.phone),
+    microsoft: info('microsoft', env.TASKDESK_VAULT_MICROSOFT_CLIENT_ID, microsoftClient(env)?.phone),
+  };
+}
+
+/** Saves (or clears, when empty/null) an admin-configured OAuth client ID for protected accounts (no restart needed). */
+export function setVaultClient(provider: unknown, clientId: unknown, env: NodeJS.ProcessEnv = process.env): VaultClientsState {
+  if (provider !== 'google' && provider !== 'microsoft') throw new Error('Unknown provider.');
+  const raw = clientId == null ? '' : String(clientId).trim();
+  const s = load();
+  if (!raw) {
+    if (s.clients) {
+      delete s.clients[provider];
+      if (!Object.keys(s.clients).length) delete s.clients;
+      save();
+    }
+    return vaultClientsState(env);
+  }
+  if (provider === 'google' && !GOOGLE_CLIENT_ID.test(raw)) {
+    throw new Error('Enter a Google OAuth client ID (ends with .apps.googleusercontent.com), not a client secret.');
+  }
+  if (provider === 'microsoft' && !MICROSOFT_CLIENT_ID.test(raw)) {
+    throw new Error('Enter a Microsoft application (client) ID.');
+  }
+  (s.clients ??= {})[provider] = raw;
+  save();
+  return vaultClientsState(env);
+}
+
+/** The providers this server is set up for (env var, admin-saved client in vault.json, or Taskdesk Cloud's file). */
 /** `platform`: the phone that signs in. The Android app has its own redirects (docs/android.md, "Protected"):
  *  Microsoft msauth.<Android package>://auth, Google the reversed id of an iOS-type client (its own, else the iPhone's). */
 export function providers(env: NodeJS.ProcessEnv = process.env, platform: 'ios' | 'android' = 'ios'): ProviderConfig[] {
@@ -100,9 +160,9 @@ export function providers(env: NodeJS.ProcessEnv = process.env, platform: 'ios' 
   });
   // Without an app of its own a Taskdesk Cloud server uses the Cloud's (the operator's
   // /etc/taskdesk/oauth/microsoft.json `phone`, docs/cloud-clients.md; never in the repository); a self-hosted server
-  // has none. `off` (or TASKDESK_MICROSOFT_CLIENT=off) turns Microsoft off here.
+  // has none unless an admin sets one. `off` (or TASKDESK_MICROSOFT_CLIENT=off) turns Microsoft off here.
   const ownMs = env.TASKDESK_VAULT_MICROSOFT_CLIENT_ID?.trim();
-  const ms = ownMs?.toLowerCase() === 'off' ? '' : ownMs || microsoftClient(env)?.phone || '';
+  const ms = ownMs?.toLowerCase() === 'off' ? '' : ownMs || savedClient('microsoft') || microsoftClient(env)?.phone || '';
   if (ms)
     list.push({
       id: 'microsoft',
@@ -120,9 +180,9 @@ export function providers(env: NodeJS.ProcessEnv = process.env, platform: 'ios' 
     });
   // Without a client of its own a Taskdesk Cloud server uses the Cloud's (the operator's
   // /etc/taskdesk/oauth/google.json `phone`, docs/cloud-clients.md; never in the repository, Google's terms);
-  // a self-hosted server has none. `off` (or TASKDESK_GOOGLE_CLIENT=off) turns Google off here.
+  // a self-hosted server has none unless an admin sets one. `off` (or TASKDESK_GOOGLE_CLIENT=off) turns Google off here.
   const own = (android && env.TASKDESK_VAULT_GOOGLE_ANDROID_CLIENT_ID?.trim()) || env.TASKDESK_VAULT_GOOGLE_CLIENT_ID?.trim();
-  const g = own?.toLowerCase() === 'off' ? '' : own || googleClient(env)?.phone || '';
+  const g = own?.toLowerCase() === 'off' ? '' : own || savedClient('google') || googleClient(env)?.phone || '';
   if (g) {
     // An iOS client: its redirect is the reversed client ID.
     const rev = g.replace(/\.apps\.googleusercontent\.com$/, '');
@@ -178,7 +238,7 @@ export type Grant = {
 };
 
 const FILE = path.join(DATA_DIR, 'vault.json');
-type Saved = { accounts: Record<string, Account[]>; grants: Grant[] };
+type Saved = { accounts: Record<string, Account[]>; grants: Grant[]; clients?: Partial<Record<ProviderId, string>> };
 let saved: Saved | null = null;
 /** The access of active grants: memory only. */
 const tokens = new Map<string, { token: string; scope?: string }>();
@@ -197,7 +257,8 @@ function load(): Saved {
   if (saved) return saved;
   try {
     const v = JSON.parse(fs.readFileSync(FILE, 'utf8')) as Saved;
-    saved = { accounts: v.accounts ?? {}, grants: Array.isArray(v.grants) ? v.grants : [] };
+    const clients = v.clients && typeof v.clients === 'object' ? v.clients : undefined;
+    saved = { accounts: v.accounts ?? {}, grants: Array.isArray(v.grants) ? v.grants : [], ...(clients ? { clients } : {}) };
   } catch {
     saved = { accounts: {}, grants: [] };
   }

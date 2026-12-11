@@ -2,11 +2,14 @@
 paths:
   - "server/addjob.ts"
   - "server/cronzone.ts"
+  - "server/routes/settings.ts"
   - "web/repeat.ts"
   - "web/Repeat.tsx"
   - "web/css/new-session.css"
   - "web/pickscrim.test.ts"
 ---
+
+The phone apps also report their system time zone through `POST /api/settings/time-zone` (#1200). The foreground task-list refresh sends it after connecting and when the zone changes. The dedicated phone route changes only the authenticated person's time zone and replans their jobs that have no zone of their own.
 
 Whitespace between cron fields and at either end does not change which job is scheduled, edited, moved or removed. Replacing a job keeps its id and state file. If older jobs already share a cron, pick one by id in Scheduled.
 

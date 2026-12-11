@@ -109,10 +109,11 @@ On the iPhone, the one place in a task that needs the person: pinned between the
 - Remind options: one row of small bell chips under the options ("🔔 Fri 9:35"), not big buttons.
 - Commands, the server-browser button, links and media stay on the card, compact. Commands run from both clients
   (`card-command`); secret commands only on the web (they need the terminal).
-- **Several questions** (`more` on ask_user, web/multiask.ts; web for now): one page per question with "‹ 1 of 3 ›"
+- **Several questions** (`more` on ask_user, web/multiask.ts; iPhone `MultiAsk.swift`, Android `MultiAsk.kt`, the same cases in web/multiask.cases.json): one page per question with "‹ 1 of 3 ›"
   in a grey head, radio buttons (or tick boxes with `multi`), Other with a text field, Skip, and Next / Submit (⌘↵).
   Number keys pick on the shown page. Nothing goes out before Submit; then one message lists each question with its
-  answer ("(skipped)" for a skipped one). The orchestrator never answers such a card. The phone apps show page 1 only.
+  answer ("(skipped)" for a skipped one). The orchestrator never answers such a card. The phone apps show the same pages (Other with its text field, Skip,
+  Next / Submit), without the keys.
 - **Next-step box** (`offer` on ask_user; web for now): one optional follow-up as a small box like Claude's: the
   recap (`context`, muted), the question, the action as the primary button (⌘↵, 1) and "Not now" (2, and the ×),
   which Taskdesk adds and which tells the agent no. The orchestrator never answers it. Phones show it as a normal card.
@@ -171,6 +172,11 @@ A compact card in the dock: icon, "Taskdesk suggests", the question (up to 3 lin
 its context (2 lines), then the buttons: the first option as the main button, the last one (Not now, Keep separate,
 Stay here) quiet on the right, options marked `more` in a ⋯ menu (`proposalButtons` in `web/dock.ts`). Every option keeps
 its key 1–9 on the web, also the ones in the menu. No Explain, no note. After a choice the client shows what happened ("Split into its own task", "Merged").
+
+A Bot takeover offer (proposal kind `takeover`, `server/handover.ts` `syncOfferCard`) is such a card in the Bot's chat
+with **Take it over** / **No**, shown only to the person the Bot is offered to (`proposalShown` in `web/takeover.ts`,
+cases `web/takeover.cases.json`, run by the web, iPhone and Android): for everyone else it is not in the chat at all, and
+it puts the Bot in nobody's Needs you. It closes by itself when the offer ends.
 
 ## 2. Questions
 

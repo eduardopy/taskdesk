@@ -8,8 +8,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import { DATA_DIR } from './store.ts';
+import { slug as folderSlug } from './folderpick.ts';
 import { placeGhToken } from './accounts.ts';
 import { hubName } from './mode.ts';
 import { privateMode } from './private.ts';
@@ -90,7 +92,10 @@ export function getPlace(id?: string | null, person: string | null = currentPers
 export const isMacPlace = (p: Place) => !!p.mac;
 export const isRemote = (p: Place) => !!p.ssh;
 
-const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'place';
+/** A new place's id from its name: the folder slug (lowercase letters, digits and dashes; "Büro" → "buro"), cut to 30.
+ *  A name with none of those (Cyrillic, Greek, Japanese, …) gets "place-" and a short hash of the name: two such
+ *  places get two ids, the same name the same one (so it still counts as taken). */
+const slug = (s: string) => folderSlug(s).slice(0, 30).replace(/-+$/, '') || `place-${createHash('sha1').update(s).digest('hex').slice(0, 8)}`;
 
 export function savePlace(input: { id?: string; name: string; ssh: string; home?: string; claude?: string }): Place {
   const list = readFile();

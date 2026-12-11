@@ -84,7 +84,9 @@ type UserEv = Extract<ChatEvent, { kind: 'user' }>;
 const isPersonEv = (e: ChatEvent): e is ChatEvent & UserEv => e.kind === 'user' && e.by === 'person';
 
 /** Who wrote a person's message: its `person`, else (old events) the task's owner. */
-export const authorOf = (e: UserEv, task: Pick<Task, 'owner'>): string | undefined => e.person ?? task.owner;
+/** Who wrote a person's message. Events from before multiplayer name nobody: the owner's. A message of mine not on the
+ *  service yet (`local`) is mine, never the owner's (a teammate's message on someone else's task). */
+export const authorOf = (e: UserEv, task: Pick<Task, 'owner'>): string | undefined => e.person ?? (e.local && me.person ? me.person : task.owner);
 
 /**
  * Who answered a question card: the first message a person wrote after it. The service marks the card answered

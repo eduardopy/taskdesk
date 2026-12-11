@@ -36,6 +36,7 @@ import { type CardMeta, type CardSecrets, type ItemMeta, type ItemSecrets, hostO
 import { byName, macKeyOf, phoneKeyOf, putVault, setPhoneRelease, removeVault as removeLoginVault, renameVault as renameLoginVault, setIndex, tokenHashOf, vaultsOf as loginVaultsOf } from './sitelogins.ts';
 import { readLoginToken as readVaultToken } from './tokenstore.ts';
 import type { ImportedItem } from './pwimport.ts';
+import { suggestProtected, type SplitSuggestion } from './pwsplit.ts';
 
 export type Level = 'free' | 'approval' | 'never';
 export const LEVELS: Level[] = ['free', 'approval', 'never'];
@@ -84,6 +85,8 @@ export type StoredVault = {
    *  seals to a newly linked phone. */
   keepMac?: Sealed;
   from?: SyncFrom;
+  /** Source keys of items moved out to a protected vault: re-imports and syncs skip them without keeping any secrets here. */
+  movedSources?: string[];
   items: StoredItem[];
 };
 
@@ -516,6 +519,105 @@ export function moveItem(person: string, from: unknown, id: unknown, to: unknown
   return made;
 }
 
+function parseMoveIds(ids: unknown): string[] {
+  if (!Array.isArray(ids) || ids.length === 0) throw new Error('Pick at least one item to move.');
+  const unique = [...new Set(ids.filter((x): x is string => typeof x === 'string' && x.length > 0))].slice(0, 5000);
+  if (unique.length === 0) throw new Error('Pick at least one item to move.');
+  return unique;
+}
+
+/** Checks that a batch move out of `from` with `ids` is valid before any destination vault is created. */
+export function checkMoveItems(person: string, from: unknown, ids: unknown): void {
+  const src = mustRead(person, from);
+  parseMoveIds(ids);
+  privOf(person, src);
+}
+
+/** Moves many items out of a free vault into another vault in one write per vault (guided split after import, #927).
+ *  Writes destination first, then removes the moved items from the source vault (leaving no server-readable copy) and
+ *  records only their opaque source keys in `movedSources`, so re-importing the same export or syncing a connected
+ *  vault skips them instead of adding them back to the free vault. */
+export function moveItems(person: string, from: unknown, ids: unknown, to: unknown): { moved: number; missing: number } {
+  const src = mustRead(person, from);
+  const dst = mustRead(person, to);
+  if (src.slug === dst.slug) throw new Error('That is the same vault.');
+  const unique = parseMoveIds(ids);
+  const priv = privOf(person, src);
+  const movedIds = new Set<string>();
+  const movedSrc = new Set(src.movedSources ?? []);
+  let missing = 0;
+  const now = Date.now();
+  for (const id of unique) {
+    const it = src.items.find((i) => i.id === id && !i.archivedAt);
+    if (!it) {
+      missing++;
+      continue;
+    }
+    const s: Record<string, unknown> = {};
+    for (const f of FIELDS) {
+      const val = openField(person, src, priv, it, f);
+      if (val !== undefined) s[f] = f === 'card' || f === 'passkey' ? JSON.parse(val) : val;
+    }
+    const made = applyItem(
+      person,
+      dst,
+      {
+        kind: it.kind,
+        title: it.title,
+        urls: it.urls,
+        folder: it.folder ?? '',
+        username: (s.username as string | undefined) ?? '',
+        password: (s.password as string | undefined) ?? '',
+        otp: (s.otp as string | undefined) ?? '',
+        notes: (s.notes as string | undefined) ?? '',
+        card: (s.card as Card | undefined) ?? null,
+        passkey: (s.passkey as Passkey | undefined) ?? null,
+      },
+      it.source,
+      now,
+    );
+    if (it.history?.length) {
+      const history: NonNullable<StoredItem['history']> = [];
+      for (const h of it.history) {
+        const fields: Partial<Record<Field, Sealed>> = {};
+        for (const f of FIELDS) {
+          const box = h.fields[f];
+          if (!box) continue;
+          const plain = open(priv, src.publicKey, box, fieldAad(person, src.slug, it.id, f));
+          fields[f] = sealField(person, dst, made.id, f, plain);
+        }
+        if (Object.keys(fields).length) history.push({ at: h.at, fields, ...(h.agent ? { agent: true as const } : {}) });
+      }
+      if (history.length) made.history = trimHistory([...(made.history ?? []), ...history]);
+    }
+    if (it.agentSet) made.agentSet = true;
+    if (it.source) movedSrc.add(it.source);
+    movedIds.add(it.id);
+  }
+  if (movedIds.size > 0) {
+    write(person, dst);
+    publishIndex(person, dst);
+    src.items = src.items.filter((it) => !movedIds.has(it.id));
+    if (movedSrc.size > 0) src.movedSources = [...movedSrc].slice(-10_000);
+    write(person, src);
+    // Both vaults are already durably updated: a derived site-logins index write failure must not abort the move
+    // or trigger caller rollback (which would delete a newly created destination vault after src lost the items).
+    try {
+      publishIndex(person, src);
+    } catch (e) {
+      console.error(`[passwords] ${person}: could not refresh source vault index after move: ${String(e)}`);
+    }
+  }
+  return { moved: movedIds.size, missing };
+}
+
+/** Banking, shopping, and card items currently in a free vault that could be moved to a protected vault (#927). */
+export function splitSuggestionsOf(person: string, slug: unknown): SplitSuggestion[] {
+  const v = mustRead(person, slug);
+  if (v.level !== 'free') return [];
+  return suggestProtected(v.items.filter((i) => !i.archivedAt));
+}
+
 // ---------- vaults ----------
 
 export function createVault(person: string, input: { name: unknown; level: unknown }, now = Date.now()): StoredVault {
@@ -710,8 +812,13 @@ export function importItems(person: string, slug: unknown, items: ImportedItem[]
   let updated = 0;
   let failed = 0;
   let kept = 0;
+  const moved = new Set(v.movedSources ?? []);
   for (const it of items) {
     const key = it.sourceId ? sourceKey(origin, [it.sourceId]) : sourceKey('file', [it.kind, it.title, ...it.urls, it.username ?? '', it.card?.number.slice(-4) ?? '']);
+    if (moved.has(key)) {
+      kept++;
+      continue;
+    }
     const had = v.items.some((x) => x.source === key);
     if (had && addOnly) {
       kept++;

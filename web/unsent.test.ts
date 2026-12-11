@@ -50,3 +50,12 @@ test('only a lost connection makes a message "Not sent" with Retry; a refusal of
   assert.ok(!isLost(new Error('HTTP 403')));
   assert.ok(!isLost('nope'));
 });
+
+test('dictated text sent before it was ready: a plain message with the finished text ends it (Apple Speech)', () => {
+  const m: PendingMsg = { ...local('', 'sent', 0, ['a']), ev: { ...local('', 'sent', 0).ev, voice: { id: 'local', seconds: 0, state: 'pending', asText: true } } };
+  assert.ok(isEcho(user('b', 'Hallo, das ist ein Test.'), m));
+  assert.ok(!isEcho(user('b', 'x', { by: 'system' }), m));
+  assert.ok(!isEcho(user('a', 'old'), m));
+  const voiceNote: PendingMsg = { ...m, ev: { ...m.ev, voice: { id: 'local', seconds: 0, state: 'pending' } } };
+  assert.ok(!isEcho(user('b', 'typed'), voiceNote), 'a real voice message still waits for its voice event');
+});

@@ -6,6 +6,7 @@
 //   #/welcome                the welcome tour
 //   #/todos                  To-dos (G T); #/issues is the same page (an old name)
 //   #/inbox[/<thread id>]    the Inbox (G I), one conversation
+//   #/inbox/snippets         the Inbox's snippets (⌘K › Manage snippets)
 //   #/later                  Later: tasks put away until a time (G R)
 //   #/scheduled              Scheduled: tasks that run again on a schedule (G F); the old #/workflows still opens it
 //   #/bots                   All Bots (G B)
@@ -21,6 +22,7 @@ export type Route =
   | { page: "welcome" }
   | { page: "todos" }
   | { page: "inbox"; thread?: string }
+  | { page: "snippets" }
   | { page: "later" }
   | { page: "workflows" }
   | { page: "bots" }
@@ -50,6 +52,7 @@ export function parseRoute(hash: string): Route {
   if (a === "settings") return { page: "settings", section: section(b || "general") };
   if (a === "welcome" && !b) return { page: "welcome" };
   if ((a === "todos" || a === "issues") && !b) return { page: "todos" };
+  if (a === "inbox" && b === "snippets" && !c) return { page: "snippets" };
   if (a === "inbox" && !c) return b ? { page: "inbox", thread: b } : { page: "inbox" };
   if (a === "later" && !b) return { page: "later" };
   if (a === "design" && !b) return { page: "design" };
@@ -75,6 +78,8 @@ export function routeHash(r: Route): string {
       return "#/todos";
     case "inbox":
       return r.thread ? `#/inbox/${encodeURIComponent(r.thread)}` : "#/inbox";
+    case "snippets":
+      return "#/inbox/snippets";
     case "later":
       return "#/later";
     case "design":
@@ -103,6 +108,8 @@ export function routeTitle(r: Route): string | null {
       return "To-dos";
     case "inbox":
       return "Inbox";
+    case "snippets":
+      return "Snippets";
     case "later":
       return "Later";
     case "design":

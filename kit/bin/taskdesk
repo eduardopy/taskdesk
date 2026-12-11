@@ -596,6 +596,11 @@ async function main() {
     }
     case 'statusline':
       return statusline()
+    case 'codex-usage': {
+      const { codexUsageRows } = await import('../lib/codexusage.mjs')
+      console.log(JSON.stringify(await codexUsageRows(...rest.slice(0, 3))))
+      return
+    }
     case 'usage': {
       const [sub, label, percent, resetsAt] = positional()
       if (sub === 'report') {

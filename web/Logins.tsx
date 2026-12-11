@@ -13,8 +13,10 @@ import { CloseButton, Surface, keyAway } from './surface.tsx';
 import { RowMenu, rowMenuOpen, type Item } from './RowMenu.tsx';
 import { ConnectorCatalog, type KeyAsk, type RowNote } from './ConnectorCatalog.tsx';
 import { CATALOG, byAgent, connectedAs, newName as addedName, type CatalogEntry } from './connectorCatalog.ts';
-import { isTyping } from './typing.ts';
-import { Notice, Dot, Badge } from "./ui.tsx";
+import { isTyping, inOverlay } from './typing.ts';
+import { Notice, Dot, Badge, Button, IconButton, Kbd, SkeletonRows } from "./ui.tsx";
+import { Input } from "./components/ui/input.tsx";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible.tsx";
 import { t, uiLocale, useT } from './i18n.ts';
 
 const STATE_TEXT: Record<LoginConnector['state'], string> = { ok: 'OK', error: 'Sign-in broken', expired: 'Sign-in expired', 'needs-login': 'Not signed in' };
@@ -133,12 +135,15 @@ export function Logins({
   notice,
   onFolders,
   onAgent,
+  onProtectedGoogleSetup,
 }: {
   onClose: () => void;
   notice?: { ok: boolean; text: string } | null;
   onFolders?: () => void;
   /** Hands a service to a new Taskdesk task that connects it (a key, an own OAuth app, an account, or a failed try). */
   onAgent?: (e: CatalogEntry, failed?: string) => Promise<void>;
+  /** Starts a Taskdesk task that creates the server's own Google iOS OAuth client for Protected Google. */
+  onProtectedGoogleSetup?: (bundleId: string) => Promise<void>;
 }) {
   const tr = useT();
   const [data, setData] = useState<LoginsPage | null>(null);
@@ -157,6 +162,9 @@ export function Logins({
   const searchRef = useRef<HTMLInputElement>(null);
   const [keyAsk, setKeyAsk] = useState<(KeyAsk & { name: string }) | null>(null);
   const [rowNote, setRowNote] = useState<RowNote | null>(null);
+  const [googleGuide, setGoogleGuide] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState('');
+  const [copiedBundle, setCopiedBundle] = useState(false);
   const newRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(() => {
@@ -271,6 +279,25 @@ export function Logins({
       setNewValue('');
       setData(await api.logins());
       setNote({ ok: true, text: tr('{name} saved. Connectors that waited for it are set up now.', { name }) });
+    });
+  };
+  const saveVaultGoogle = (clientId: string | null) =>
+    void run('vault:google', async () => {
+      const next = await api.setVaultClient('google', clientId);
+      setData(next);
+      setGoogleGuide(false);
+      setGoogleClientId('');
+      setNote({
+        ok: true,
+        text: clientId
+          ? tr('Protected Google client saved. You can now add your Google account on your phone under Settings › Protected.')
+          : tr('Protected Google client removed.'),
+      });
+    });
+  const copyBundleId = (bundleId: string) => {
+    void navigator.clipboard?.writeText(bundleId).then(() => {
+      setCopiedBundle(true);
+      setTimeout(() => setCopiedBundle(false), 1800);
     });
   };
   // A failed sign-in shows in its row (the page's error line is far above a long list: the click looked dead).
@@ -407,7 +434,7 @@ export function Logins({
 
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
-      if (keyAway()) return;
+      if (keyAway() || inOverlay(e)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape') {
         if (rowMenuOpen()) return;
@@ -416,6 +443,7 @@ export function Logins({
         const t = document.activeElement as HTMLElement | null;
         if (replacing) setReplacing(null);
         else if (removing) setRemoving(null);
+        else if (googleGuide) setGoogleGuide(false);
         else if (t && t.tagName === 'INPUT') t.blur();
         else onClose();
         return;
@@ -429,7 +457,7 @@ export function Logins({
     };
     window.addEventListener('keydown', on, true);
     return () => window.removeEventListener('keydown', on, true);
-  }, [replacing, removing, onClose, load, onFolders]);
+  }, [replacing, removing, googleGuide, onClose, load, onFolders]);
 
   // What the sidebar's "A connector needs you" counts (the server's broken list): on top, out of its own group.
   const brokenSecrets = new Set((data?.broken ?? []).filter((b) => b.kind === 'secret').map((b) => b.id.slice('secret:'.length)));
@@ -452,7 +480,7 @@ export function Logins({
   });
   const keyForm = (s: LoginSecret) => (
     <div className="mrow-form team-keyform">
-      <input
+      <Input
         ref={valueRef}
         className="plain"
         type="password"
@@ -464,12 +492,12 @@ export function Logins({
         autoComplete="off"
         aria-label={tr('New value for {name}', { name: label(s) })}
       />
-      <button type="button" className="btn sm ghost" onClick={() => setReplacing(null)}>
+      <Button variant="ghost" size="sm" onClick={() => setReplacing(null)}>
         {tr('Cancel')}
-      </button>
-      <button type="button" className="btn sm primary" disabled={!value || !!busy} onClick={() => replace(s)}>
-        {busy === `replace:${keyOf(s)}` ? tr('Saving…') : tr('Save')} <kbd>↵</kbd>
-      </button>
+      </Button>
+      <Button variant="primary" size="sm" busy={busy === `replace:${keyOf(s)}`} disabled={!value || !!busy} onClick={() => replace(s)}>
+        {busy === `replace:${keyOf(s)}` ? tr('Saving…') : tr('Save')} <Kbd>↵</Kbd>
+      </Button>
     </div>
   );
 
@@ -491,13 +519,13 @@ export function Logins({
       { label: tr('Remove'), danger: true, confirm: tr('Click again to remove'), run: () => remove(c.name) },
     ];
     const fix = bad && (loginFix ? (
-      <button type="button" className="btn sm primary" disabled={!!busy} onClick={() => void loginAgain(c.name)} data-tip={tr("Opens the provider's sign-in; it comes back here")}>
+      <Button variant="primary" size="sm" busy={busy === `login:${c.name}`} disabled={!!busy} onClick={() => void loginAgain(c.name)} tip={tr("Opens the provider's sign-in; it comes back here")}>
         {busy === `login:${c.name}` ? tr('Opening…') : signInLabel}
-      </button>
+      </Button>
     ) : g.id === 'key' && keys[0] ? (
-      <button type="button" className="btn sm primary" disabled={!!busy} onClick={() => (setReplacing(keys[0]), setValue(''))} data-tip={tr('A new key from the service; it is checked right away')}>
+      <Button variant="primary" size="sm" disabled={!!busy} onClick={() => (setReplacing(keys[0]), setValue(''))} tip={tr('A new key from the service; it is checked right away')}>
         {keyLabel(keys[0])}
-      </button>
+      </Button>
     ) : null);
     const sub = connectorSub(c, page.secrets) + (c.errorAt ? ` · ${when(c.errorAt)}` : '');
     return (
@@ -507,7 +535,7 @@ export function Logins({
           <span className="mrow-name">{c.name}</span>
           {c.state !== 'ok' && <Badge tone="bad">{tr(STATE_TEXT[c.state])}</Badge>}
           <span className="mrow-usage logins-desc" title={c.error ?? sub}>
-            {busy === `check:${c.name}` ? tr('Checking…') : sub}
+            {busy === `check:${c.name}` ? <span className="td-shimmer-text">{tr('Checking…')}</span> : sub}
           </span>
           {!formFor && fix}
           <RowMenu label={c.name} items={items} />
@@ -523,22 +551,22 @@ export function Logins({
       <div className="mpage-head">
         <h2>{tr('Connectors')}</h2>
         <span className="mrow-fill" />
-        <button type="button" className="btn sm ghost" onClick={load} data-tip={tr('Read again · R')}>
+        <Button variant="ghost" size="sm" onClick={load} tip={tr('Read again · R')}>
           <I.refresh /> {tr('Refresh')}
-        </button>
+        </Button>
         {onFolders && (
-          <button type="button" className="btn sm ghost" onClick={onFolders} data-tip={tr('Which connectors the sessions in a folder get · F')}>
+          <Button variant="ghost" size="sm" onClick={onFolders} tip={tr('Which connectors the sessions in a folder get · F')}>
             {tr('Per folder')}
-          </button>
+          </Button>
         )}
       </div>
       {hits && (
         <div className="mgroup">
           <div className="mgroup-head logins-found">
             <span>{tr('Found for “{q}”', { q: q.trim() })}</span>
-            <button type="button" className="icon-btn sm" data-tip={tr('Close · esc')} aria-label={tr('Close the results')} onClick={() => setHits(null)}>
+            <IconButton size="sm" tip={tr('Close · esc')} label={tr('Close the results')} onClick={() => setHits(null)}>
               <I.close />
-            </button>
+            </IconButton>
           </div>
           {hits.length === 0 && <div className="mrow muted">{tr("Nothing found. A connector's URL works too.")}</div>}
           {hits.slice(0, 8).map((h) => {
@@ -551,9 +579,9 @@ export function Logins({
                   <span className="mrow-usage logins-desc" title={h.description}>
                     {h.description}
                   </span>
-                  <button type="button" className="btn sm" disabled={have || !!busy} onClick={() => void add(h.id)}>
+                  <Button size="sm" busy={busy === `add:${h.id}`} disabled={have || !!busy} onClick={() => void add(h.id)}>
                     {have ? tr('Added') : busy === `add:${h.id}` ? tr('Adding…') : <><I.plus /> {tr('Add')}</>}
-                  </button>
+                  </Button>
                 </div>
               </div>
             );
@@ -580,9 +608,9 @@ export function Logins({
                     {secretSub(s)}
                   </span>
                   {replacing !== k && (
-                    <button type="button" className="btn sm primary" disabled={!!busy} onClick={() => (setReplacing(k), setValue(''))}>
+                    <Button variant="primary" size="sm" disabled={!!busy} onClick={() => (setReplacing(k), setValue(''))}>
                       {tr('Replace')}
-                    </button>
+                    </Button>
                   )}
                 </div>
                 {replacing === k && keyForm(s)}
@@ -617,21 +645,164 @@ export function Logins({
         <>
           {!data && !error && (
             <div className="mgroup">
-              <div className="mrow skel">
-                <span className="skel-line w40" />
+              <div className="mrow">
+                <SkeletonRows rows={4} label={tr('Loading…')} />
               </div>
             </div>
           )}
           {data &&
             GROUPS.map((g) => {
               const rows = data.connectors.filter((c) => groupOf(c) === g.id && !needsYou.has(c.name));
-              if (!rows.length) return null;
+              const vc = g.id === 'protected' ? data.vaultClients : undefined;
+              const needGoogleClient = !!vc && !vc.google.configured && vc.google.source !== 'off';
+              const savedGoogleClient = !!vc && vc.canEdit && vc.google.source === 'saved' && !!vc.google.clientId;
+              if (!rows.length && !needGoogleClient && !savedGoogleClient) return null;
               return (
                 <div className="mgroup" key={g.id}>
                   <div className="mgroup-head" data-tip={tr(g.about)}>
                     {tr(g.title)}
                   </div>
                   {rows.map((c) => connectorRow(data, c))}
+                  {needGoogleClient && vc && (
+                    <div className="mrow">
+                      {vc.canEdit ? (
+                        <>
+                          <div className="mrow-main">
+                            <Dot tone="wait" />
+                            <span className="mrow-name">{tr('Protected Google')}</span>
+                            <span className="mrow-usage logins-desc">
+                              {tr('Needs your own Google OAuth client on this server (takes effect at once)')}
+                            </span>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              disabled={!!busy}
+                              onClick={() => setGoogleGuide((v) => !v)}
+                            >
+                              {googleGuide ? tr('Hide steps') : tr('Set up')}
+                            </Button>
+                            {onProtectedGoogleSetup && (
+                              <Button
+                                size="sm"
+                                busy={busy === 'vault:agent'}
+                                disabled={!!busy}
+                                onClick={() => void run('vault:agent', () => onProtectedGoogleSetup(vc.google.bundleId))}
+                                tip={tr('A Taskdesk task creates the Google OAuth client with you')}
+                              >
+                                {tr('Let an agent do it')}
+                              </Button>
+                            )}
+                          </div>
+                          {googleGuide && (
+                            <div className="logins-guide">
+                              <ol>
+                                <li>
+                                  {tr('Open')}{' '}
+                                  <a href="https://console.cloud.google.com" target="_blank" rel="noreferrer">
+                                    console.cloud.google.com
+                                  </a>{' '}
+                                  {tr('and create or pick a project.')}
+                                </li>
+                                <li>{tr('Enable the APIs you want: Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets, Google Slides.')}</li>
+                                <li>{tr('Under Google Auth Platform › Audience, pick External and add your Google account as a test user (or publish the app).')}</li>
+                                <li>
+                                  {tr('Under Clients › Create client, pick iOS and enter bundle ID')}{' '}
+                                  <code>{vc.google.bundleId}</code>{' '}
+                                  <Button variant="ghost" size="sm" onClick={() => copyBundleId(vc.google.bundleId)}>
+                                    {copiedBundle ? tr('Copied') : tr('Copy')}
+                                  </Button>
+                                </li>
+                              </ol>
+                              <div className="mrow-form team-keyform">
+                                <Input
+                                  className="plain"
+                                  value={googleClientId}
+                                  onChange={(e) => setGoogleClientId(e.target.value)}
+                                  onKeyDown={(e) => e.key === 'Enter' && googleClientId.trim() && (e.preventDefault(), saveVaultGoogle(googleClientId.trim()))}
+                                  placeholder="123456789-abc.apps.googleusercontent.com" // i18n-ignore
+                                  spellCheck={false}
+                                  aria-label={tr('Google OAuth client ID')}
+                                />
+                                <Button variant="ghost" size="sm" onClick={() => setGoogleGuide(false)}>
+                                  {tr('Cancel')}
+                                </Button>
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  kbd="↵"
+                                  busy={busy === 'vault:google'}
+                                  disabled={!googleClientId.trim() || !!busy}
+                                  onClick={() => saveVaultGoogle(googleClientId.trim())}
+                                >
+                                  {busy === 'vault:google' ? tr('Saving…') : tr('Save')}
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="mrow-main muted">
+                          {tr('Protected Google is not set up on this server yet. Ask an admin to add a Google OAuth client here.')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {savedGoogleClient && vc && (
+                    <div className="mrow">
+                      <div className="mrow-main">
+                        <Dot tone="ok" />
+                        <span className="mrow-name">{tr('Protected Google client')}</span>
+                        <span className="mrow-usage logins-desc mono" title={vc.google.clientId}>
+                          {vc.google.clientId}
+                        </span>
+                        <RowMenu
+                          label={tr('Protected Google client')}
+                          items={[
+                            {
+                              label: tr('Change'),
+                              run: () => {
+                                setGoogleClientId(vc.google.clientId ?? '');
+                                setGoogleGuide(true);
+                              },
+                            },
+                            {
+                              label: tr('Remove'),
+                              danger: true,
+                              confirm: tr('Click again to remove'),
+                              run: () => saveVaultGoogle(null),
+                            },
+                          ]}
+                        />
+                      </div>
+                      {googleGuide && (
+                        <div className="mrow-form team-keyform">
+                          <Input
+                            className="plain"
+                            value={googleClientId}
+                            autoFocus
+                            onChange={(e) => setGoogleClientId(e.target.value)}
+                            onKeyDown={(e) => e.key === 'Enter' && googleClientId.trim() && (e.preventDefault(), saveVaultGoogle(googleClientId.trim()))}
+                            placeholder="123456789-abc.apps.googleusercontent.com" // i18n-ignore
+                            spellCheck={false}
+                            aria-label={tr('Google OAuth client ID')}
+                          />
+                          <Button variant="ghost" size="sm" onClick={() => setGoogleGuide(false)}>
+                            {tr('Cancel')}
+                          </Button>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            kbd="↵"
+                            busy={busy === 'vault:google'}
+                            disabled={!googleClientId.trim() || !!busy}
+                            onClick={() => saveVaultGoogle(googleClientId.trim())}
+                          >
+                            {busy === 'vault:google' ? tr('Saving…') : tr('Save')}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -640,14 +811,19 @@ export function Logins({
             <div className="mgroup-head" data-tip={tr("Keys your agents use in scripts and deploys, not through a connector. They read one from Taskdesk's key store on the server by its name. Only names show; a new value goes straight into that key store")}>
               {tr('Other keys')}
             </div>
+            {!data && !error && (
+              <div className="mrow">
+                <SkeletonRows rows={2} meta={false} label={tr('Loading…')} />
+              </div>
+            )}
             {data && otherKeys.length === 0 && <div className="mrow muted">{tr('No other keys stored.')}</div>}
             {services.map((svc) => {
               const rows = otherKeys.filter((s) => s.service === svc);
               const bad = rows.filter((s) => brokenSecrets.has(keyOf(s))).length;
               const shown = isOpen(svc, bad);
               return (
-                <div key={svc} className="mrow logins-group">
-                  <button type="button" className="mrow-main logins-group-head" aria-expanded={shown} onClick={() => toggle(svc)}>
+                <Collapsible key={svc} className="mrow logins-group" open={shown} onOpenChange={() => toggle(svc)}>
+                  <CollapsibleTrigger className="mrow-main logins-group-head">
                     <span className={`logins-caret${shown ? ' open' : ''}`}>
                       <I.chevron />
                     </span>
@@ -655,9 +831,9 @@ export function Logins({
                     {bad > 0 && <Badge tone="bad">{tr('{n} failed', { n: bad })}</Badge>}
                     <span className="mrow-fill" />
                     <span className="mrow-usage">{rows.length}</span>
-                  </button>
-                  {shown &&
-                    rows.map((s) => {
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                  {rows.map((s) => {
                       const k = keyOf(s);
                       const failed = brokenSecrets.has(k);
                       const mine = s.service === OWN && s.name !== GATEWAY_KEY;
@@ -676,12 +852,12 @@ export function Logins({
                             <Dot tone={failed ? 'bad' : s.check?.ok === true ? 'ok' : 'wait'} />
                             <span className="mrow-name mono">{s.name}</span>
                             <span className="mrow-usage logins-desc" title={s.check?.detail ?? sub}>
-                              {busy === `check:${k}` ? tr('Checking…') : sub}
+                              {busy === `check:${k}` ? <span className="td-shimmer-text">{tr('Checking…')}</span> : sub}
                             </span>
                             {failed && replacing !== k && (
-                              <button type="button" className="btn sm primary" disabled={!!busy} onClick={() => (setReplacing(k), setValue(''))}>
+                              <Button variant="primary" size="sm" disabled={!!busy} onClick={() => (setReplacing(k), setValue(''))}>
                                 {tr('Replace')}
-                              </button>
+                              </Button>
                             )}
                             <RowMenu label={s.name} items={items} />
                           </div>
@@ -689,11 +865,12 @@ export function Logins({
                         </div>
                       );
                     })}
-                </div>
+                  </CollapsibleContent>
+                </Collapsible>
               );
             })}
             <div className="mrow team-keyform logins-new">
-              <input
+              <Input
                 ref={newRef}
                 value={newName}
                 onChange={(e) => setNewName(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_'))}
@@ -702,20 +879,20 @@ export function Logins({
                 aria-label={tr('Name of a new key')}
                 data-tip={tr('Add a key · Y')}
               />
-              <input type="password" value={newValue} onChange={(e) => setNewValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), saveNew())} placeholder={tr('Value')} autoComplete="off" aria-label={tr('Value of the new key')} />
-              <button type="button" className="btn sm" disabled={!newName.trim() || !newValue || !!busy} onClick={saveNew}>
-                {busy === 'new' ? tr('Saving…') : tr('Add key')} <kbd>↵</kbd>
-              </button>
+              <Input type="password" value={newValue} onChange={(e) => setNewValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), saveNew())} placeholder={tr('Value')} autoComplete="off" aria-label={tr('Value of the new key')} />
+              <Button busy={busy === 'new'} size="sm" disabled={!newName.trim() || !newValue || !!busy} onClick={saveNew}>
+                {busy === 'new' ? tr('Saving…') : tr('Add key')} <Kbd>↵</Kbd>
+              </Button>
             </div>
           </div>
         </>
       )}
       <div className="dialog-bar">
         <span className="composer-hint">
-          <span className="hint-item"><kbd>/</kbd> {tr('search')}</span>
-          <span className="hint-item"><kbd>Y</kbd> {tr('key')}</span>
-          <span className="hint-item"><kbd>R</kbd> {tr('refresh')}</span>
-          {onFolders && <span className="hint-item"><kbd>F</kbd> {tr('per folder')}</span>}
+          <span className="hint-item"><Kbd>/</Kbd> {tr('search')}</span>
+          <span className="hint-item"><Kbd>Y</Kbd> {tr('key')}</span>
+          <span className="hint-item"><Kbd>R</Kbd> {tr('refresh')}</span>
+          {onFolders && <span className="hint-item"><Kbd>F</Kbd> {tr('per folder')}</span>}
         </span>
         <CloseButton onClose={onClose} />
       </div>

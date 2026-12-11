@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import http2 from 'node:http2';
 import path from 'node:path';
 import { createPrivateKey, sign, type KeyObject } from 'node:crypto';
-import { DATA_DIR, getEvents, getTask, listTasks, onChange, type Task } from './store.ts';
+import { DATA_DIR, getEvents, getTask, listTasks, isTakeover, onChange, type Task } from './store.ts';
 import { chatLive } from './channels.ts';
 import { FCM_TOKEN_RE, fcmConfig, fcmData, fcmSend, type FcmConfig } from './fcm.ts';
 import { notifyBrowsers, type WebSub } from './webpush.ts';
@@ -227,14 +227,14 @@ const WHY: Record<string, string> = {
 
 /** The text of a notification: the open question or the done summary, else why the task waits. */
 export function message(task: Task, events = getEvents(task.id)): { title: string; body: string } {
-  const last = [...events].reverse().find((e) => e.kind === 'ask' || e.kind === 'done' || e.kind === 'error');
+  const last = [...events].reverse().find((e) => (e.kind === 'ask' && !isTakeover(e)) || e.kind === 'done' || e.kind === 'error');
   let body = WHY[task.pending ?? ''] ?? 'Needs you';
   if (task.pending === 'ask' && last?.kind === 'ask') body = last.approval && !last.answered && !last.closed ? `${last.approval.label ?? last.question} waits for your passkey` : last.question;
   else if (task.pending === 'done' && last?.kind === 'done') body = `Done: ${last.summary}`;
   else if (task.pending === 'error' && last?.kind === 'error') body = `Error: ${last.text}`;
   else if (task.asking && task.status === 'working') {
     // A card while the agent goes on working (a split proposal, a Mac command): its question.
-    const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed);
+    const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed && !isTakeover(e));
     if (open?.kind === 'ask') body = open.question;
   }
   body = body.replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim();
@@ -246,7 +246,7 @@ export function kindOf(task: Pick<Task, 'pending'>, events: ReturnType<typeof ge
   if (before === 'reminders') return 'reminder';
   if (task.pending === 'done') return 'done';
   if (task.pending === 'error' || task.pending === 'limit') return 'problem';
-  const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed);
+  const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed && !isTakeover(e));
   if (open?.kind === 'ask' && open.approval) return 'approval';
   return 'question';
 }
@@ -257,7 +257,7 @@ export function kindOf(task: Pick<Task, 'pending'>, events: ReturnType<typeof ge
  */
 export type Card = { kind: 'ask'; askId: string; answer?: string; answerLabel?: string } | { kind: 'done' } | null;
 export function cardOf(task: Pick<Task, 'pending' | 'asking'>, events: ReturnType<typeof getEvents>): Card {
-  const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed && !e.deciding);
+  const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed && !e.deciding && !isTakeover(e));
   if (open?.kind === 'ask' && (task.pending === 'ask' || task.asking)) {
     const first = open.options.find((o) => o.kind !== 'remind');
     // A card that asks for a written answer gets no one-tap answer: its options are only suggestions.
@@ -517,6 +517,20 @@ export async function notifyPerson(person: string, title: string, body: string):
   let sent = await web;
   for (const d of liveDevices().filter((x) => x.person === person && wants(x, 'account'))) {
     if (await sendTo(d, { aps: { alert: { title, body }, sound: 'default' }, open: 'logins' }, 'logins')) sent++;
+  }
+  return sent;
+}
+
+/** A message about one task to one person (a Bot offered to them, handover.ts): a tap opens that task's chat, on the
+ *  phone and in the browser. Not the task's own push (notifyTask goes to whoever its Needs you is for). */
+export async function notifyPersonTask(person: string, taskId: string, title: string, body: string): Promise<number> {
+  title = inLang(person, title);
+  body = inLang(person, body);
+  const web = notifyBrowsers((s) => s.person === person, { title, body, tag: `offer-${taskId}`, taskId });
+  if (!pushConfigured()) return web;
+  let sent = await web;
+  for (const d of liveDevices().filter((x) => x.person === person && wants(x, 'question'))) {
+    if (await sendTo(d, { aps: { alert: { title, body }, sound: 'default', 'thread-id': taskId }, taskId }, `offer-${taskId}`)) sent++;
   }
   return sent;
 }

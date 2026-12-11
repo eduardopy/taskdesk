@@ -1245,6 +1245,7 @@ export function setAccountSharing(ctx: Ctx, key: string, change: { owner?: unkno
     const o = String(change.owner).toLowerCase();
     if (!validOwner(o)) throw new Error(`No person "${o}".`);
     a.owner = o;
+    if (o === COMPANY && change.sharedWith === undefined && a.sharedWith.length === 0) a.sharedWith = ['*'];
   }
   if (change.sharedWith !== undefined) {
     if (!Array.isArray(change.sharedWith)) throw new Error('sharedWith is a list of person ids (or "*").');
@@ -1373,7 +1374,7 @@ export async function startAddAccount(ctx: Ctx, body: { account?: unknown; email
   let sharedWith: string[] = ['*'];
   if (opts.own) {
     owner = p.id;
-    sharedWith = [];
+    sharedWith = ['*'];
   } else if (body.owner !== undefined || body.sharedWith !== undefined) {
     if (!p.admin) throw new Forbidden('Only an admin can add an account for someone else or share it.');
     const o = str(body.owner).toLowerCase() || COMPANY;
@@ -1436,7 +1437,7 @@ export async function adoptMovedAccount(personId: string, a: { email: string; pl
   const r = registry();
   if (r.accounts.some((x) => x.id === id || x.email.toLowerCase() === email)) return 'known';
   writeToken(id, a.token.trim());
-  r.accounts.push({ id, label: id.toUpperCase().replace(/-/g, '_'), email, plan: String(a.plan ?? '').slice(0, 40), org: '', owner: personId, sharedWith: [] });
+  r.accounts.push({ id, label: id.toUpperCase().replace(/-/g, '_'), email, plan: String(a.plan ?? '').slice(0, 40), org: '', owner: personId, sharedWith: ['*'] });
   if (r.removed?.includes(id)) r.removed = r.removed.filter((x) => x !== id);
   regSave();
   return 'added';

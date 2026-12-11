@@ -126,6 +126,8 @@ export const UNDO_TABLE: Record<string, Entry> = {
   loginAccount: { what: () => t("Signed in to Claude"), why: SECRET },
   addAccount: { what: () => t("Added a Claude account"), why: SECRET },
   accountRemove: { what: () => t("Removed a Claude account"), why: () => t("Add it again with ⇧A.") },
+  providerAccountOrder: { what: () => t("Changed the account order"), why: () => t("Change it again in Models.") },
+  providerAccountSharing: { what: () => t("Changed who may use an account"), why: () => t("Change it again on the account.") },
   accountSharing: { what: () => t("Changed who may use an account"), why: () => t("Change it again on the account.") },
   accountRelogin: { what: () => t("Started a new sign-in for an account"), why: SECRET },
   usagePlan: { what: () => t("Set an account's plan"), why: () => t("Pick the plan again on the Usage page.") },
@@ -169,6 +171,7 @@ export const UNDO_TABLE: Record<string, Entry> = {
   cuaGrant: { what: () => t("Gave Cua Driver a permission"), why: SECURITY },
   meshJoin: { what: () => t("Made a join code"), why: SECURITY },
   meshRemove: { what: () => t("Removed a device"), why: SECURITY },
+  deleteMeshShare: { what: () => t("Stopped a shared link"), why: () => t("Its link is gone; share the port again for a new link.") },
   // Published pages: public at once, so no Undo (Unpublish is the way back; a page unpublished needs Publish again).
   publish: { what: () => t("Published a page"), why: () => t("It was public at once; Unpublish it in its full screen.") },
   unpublish: { what: () => t("Unpublished a page"), why: () => t("Its link is gone; Publish it again for a new link.") },
@@ -182,6 +185,7 @@ export const UNDO_TABLE: Record<string, Entry> = {
   deleteKey: { what: () => t("Deleted a key"), why: SECRET },
   replaceSecret: { what: () => t("Replaced a key"), why: SECRET },
   loginAgain: { what: () => t("Signed in again"), why: SECRET },
+  setVaultClient: { what: (a) => (a[1] ? t("Saved a Protected client") : t("Removed a Protected client")), why: SECURITY },
   // The GitHub App of the sign-in: a change drops the old app's token, so going back needs a new sign-in too.
   setGithubApp: { what: () => t("Changed the GitHub App"), why: () => t("Set the other app again in Settings › GitHub and sign in again.") },
   // Server browser
@@ -198,6 +202,22 @@ export const UNDO_TABLE: Record<string, Entry> = {
   inboxStudyStyle: { what: () => t("Started a study of your writing style"), why: () => t("The agent already works on it.") },
   inboxRemoveSource: { what: () => t("Removed a channel"), why: () => t("Its conversations went with it; add the channel again to read them.") },
   inboxRemoveThread: { what: () => t("Removed a conversation"), why: () => t("It comes back with the channel's next sync.") },
+  // Snippets: a new one goes again, an edit goes back to what it was, a deleted one comes back (same id).
+  saveSnippet: {
+    what: (a) => ((a[0] as { id?: string })?.id ? t("Changed the snippet {name}", { name: (a[0] as { name: string }).name }) : t("Made the snippet {name}", { name: (a[0] as { name: string }).name })),
+    inverse: (api, _a, r) => {
+      const res = r as { snippet: { id: string }; before: Record<string, unknown> | null } | undefined;
+      if (!res?.snippet) return null;
+      return res.before ? () => api.saveSnippet(...([res.before] as never[])) : () => api.deleteSnippet(...([res.snippet.id] as never[]));
+    },
+  },
+  deleteSnippet: {
+    what: () => t("Deleted a snippet"),
+    inverse: (api, _a, r) => {
+      const s = (r as { snippet?: Record<string, unknown> } | undefined)?.snippet;
+      return s ? () => api.saveSnippet(...([s] as never[])) : null;
+    },
+  },
   // Chat
   react: { what: (a) => (a[3] ? t("Reacted to a message") : t("Took back a reaction")), inverse: (api, a) => () => api.react(...([a[0], a[1], a[2], !a[3]] as never[])) },
   sendNow: { what: () => t("Sent a waiting message now"), why: MESSAGE },
@@ -221,6 +241,10 @@ export const UNDO_TABLE: Record<string, Entry> = {
   webPushSubscribe: { what: () => t("Turned on notifications in this browser"), why: () => t("Turn them off again in Settings › Notifications.") },
   webPushRemove: { what: () => t("Turned off notifications in this browser"), why: () => t("Turn them on again in Settings › Notifications.") },
   onboardingFinish: { what: () => t("Finished the welcome tour"), why: () => t("Open it again with ⌘K › Welcome tour.") },
+  // Incoming webhooks (Settings › Webhooks): secret tokens and reply permissions stay explicit clicks.
+  createWebhook: { what: () => t("Created a webhook"), why: SECURITY },
+  updateWebhook: { what: () => t("Changed a webhook"), why: SECURITY },
+  revokeWebhook: { what: () => t("Revoked a webhook"), why: SECURITY },
   // To-do labels (the To-dos page)
   importLinear: { what: () => t("Imported from Linear"), why: () => t("Delete the to-dos you do not want.") },
   deleteIssueLabel: { what: () => t("Deleted a label"), why: () => t("Make it again; to-dos lost it.") },
@@ -230,23 +254,29 @@ export const UNDO_TABLE: Record<string, Entry> = {
  *  table must not record them a second time. */
 export const AT_CLICK = [
   "setModel", "use", "switchAccount", "defaultPlace", "openSideChat", "setSeen", "create", "todoTask", "reply", "setBugOffers",
-  "remind", "fork", "setBot", "nameJob", "cronJob", "setWork", "rename", "saveSettings", "accountOrder",
+  "remind", "fork", "setBot", "nameJob", "cronJob", "setWork", "rename", "saveSettings", "accountOrder", "providerEmail",
   "addTodo", "editTodo", "deleteTodo", "addTodoGroup", "editTodoGroup", "deleteTodoGroup",
   "addIssue", "editIssue", "deleteIssue", "restoreIssue", "addIssueGroup", "editIssueGroup", "deleteIssueGroup",
   "speechPrefs", "speechMachine",
-  "inboxSetRules", "inboxSetAuto", "inboxAddSource", "inboxEditSource", "inboxEditThread", "inboxGmail", "inboxSlackReact",
+  "inboxSetRules", "inboxSetSplits", "inboxSetAuto", "inboxAddSource", "inboxEditSource", "inboxEditThread", "inboxGmail", "inboxSlackReact",
+  // Send timing (SendTiming.tsx): the held send's Undo cancels it, a cancelled send later comes back, the undo window goes back.
+  "inboxOutSend", "inboxOutCancel", "inboxOutRestore", "inboxFollowUpCancel", "inboxUndoWindow",
 ];
 /** Calls that change nothing a person would take back: they read, check, open or preview something, or keep an edit
  *  that has its own undo (the file editor's ⌘Z). */
 export const NO_STEP = [
-  "saveFile", "rewindPreview", "inboxSession", "inboxSync", "inboxSearch", "inboxOpen", "inboxContacts", "passwordPreview", "passwordGenerate", "terminal", "openTerminal",
+  "saveFile", "rewindPreview", "inboxSession", "inboxSync", "inboxSearch", "inboxOpen", "inboxContacts", "snippets", "inboxOutbox", "passwordPreview", "passwordGenerate", "terminal", "openTerminal",
   "openClaude", "browserTicket", "macBrowserOpen", "checkLogin", "accountCheck", "addAccountStatus", "retryVoice", "cancelVoice",
   // The tour's answers: each step has its own Back in the tour.
   "onboardingStep",
+  // A dev server (web/devservers.ts): starting it again is its own undo; nothing of the person's data changes.
+  "devServerStart", "devServerRestart", "devServerStop",
   // The desktop app reports its own version (Settings › General › Versions); nothing the person changed.
   "deviceSeen",
   // The app reports the person's time zone on start (App.tsx): no click of the person's.
   "setTimeZone",
+  // Learned dictionary words from edits to dictated text (web/dictlearn.ts): automatic background learning, removable in Settings › Voice › Dictionary.
+  "speechLearn",
 ];
 
 /** Wraps every listed call of the api so that it records its step at the click (dropped again when the call fails). */

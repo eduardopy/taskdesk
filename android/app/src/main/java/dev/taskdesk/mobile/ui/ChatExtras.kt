@@ -48,6 +48,10 @@ import java.time.ZonedDateTime
 
 /** Which of the chat menu's entries a task gets (the iPhone's TaskDetailView rules). Pure, tested. */
 object ChatMenu {
+    /** "Stop": while a turn runs, and while the server says working without one (a voice message being transcribed,
+     *  busy=false; #1357). The iPhone's `t.busy || t.status == "working"`. */
+    fun stops(t: TaskItem): Boolean = t.busy || t.status == "working"
+
     /** "Compact session": a Claude session (Codex and Antigravity cannot), not incognito, while the agent is idle. */
     fun compacts(t: TaskItem): Boolean =
         (t.provider == null || t.provider == "claude") && t.incognito != true && !t.busy && t.status != "working" && t.status != "archived"

@@ -139,15 +139,15 @@ const PEOPLE = [
 ];
 const MAP_ENV = { TASKDESK_ACCOUNT_ACME_OWNER: 'company', TASKDESK_ACCOUNT_personal_OWNER: 'alice' };
 
-test('default owners: _OWNER from the env, else the person named like the label, else the first admin', () => {
+test('default owners: _OWNER from the env, else the person named like the label, else company (shared)', () => {
   assert.deepEqual(defaultOwnership('ACME', PEOPLE, MAP_ENV), { owner: 'company', sharedWith: ['*'] });
   assert.deepEqual(defaultOwnership('PERSONAL', PEOPLE, MAP_ENV), { owner: 'alice', sharedWith: [] });
   assert.deepEqual(defaultOwnership('BOB', PEOPLE, MAP_ENV), { owner: 'bob', sharedWith: [] });
-  assert.deepEqual(defaultOwnership('SIDE', PEOPLE, MAP_ENV), { owner: 'alice', sharedWith: [] });
+  assert.deepEqual(defaultOwnership('SIDE', PEOPLE, MAP_ENV), { owner: 'company', sharedWith: ['*'] });
   assert.deepEqual(defaultOwnership('X', PEOPLE, { TASKDESK_ACCOUNT_X_OWNER: 'bob', TASKDESK_ACCOUNT_X_SHARED: 'alice, nobody' }), { owner: 'bob', sharedWith: ['alice'] });
   assert.deepEqual(defaultOwnership('X', PEOPLE, { TASKDESK_ACCOUNT_X_OWNER: 'company', TASKDESK_ACCOUNT_X_SHARED: 'bob' }), { owner: 'company', sharedWith: ['bob'] });
-  // An owner that is not a person falls back to the first admin.
-  assert.deepEqual(defaultOwnership('X', PEOPLE, { TASKDESK_ACCOUNT_X_OWNER: 'ghost' }), { owner: 'alice', sharedWith: [] });
+  // An owner that is not a person falls back to company (shared with everyone).
+  assert.deepEqual(defaultOwnership('X', PEOPLE, { TASKDESK_ACCOUNT_X_OWNER: 'ghost' }), { owner: 'company', sharedWith: ['*'] });
 });
 
 const regOf = (): Registry =>

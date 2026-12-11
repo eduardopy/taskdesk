@@ -8,6 +8,7 @@
 //   POST /api/passwords/item                { slug, id?, kind, title, urls, folder, username, password, otp, notes, card }
 //   POST /api/passwords/delete-item         { slug, id, archive? }   POST /api/passwords/restore-item { slug, id }
 //   POST /api/passwords/move                { slug, id, to }
+//   POST /api/passwords/move-many           { slug, ids, to } or { slug, ids, newVault: { name, level } } (person only)
 //   POST /api/passwords/reveal              { slug, id }: the secrets of a free vault's item
 //   POST /api/passwords/code                { slug, id }: the current one-time code of a free vault's login (not its secret)
 //   POST /api/passwords/preview             { fileName, data (base64), format? }: what an import would read
@@ -32,7 +33,7 @@ import { computerPlatform, execOnMac, macAutoRuns, resolveMac } from '../macchan
 import { macKeyOf, macLinked, phoneKeyOf, vaultsOf } from '../sitelogins.ts';
 import { macHasCap } from '../macchannel.ts';
 import { FORMATS, type ImportFormat, parseImport } from '../pwimport.ts';
-import { copyConnected, createVault, deleteItem, deleteVault, generatePassword, importItems, itemsOf, moveItem, overviewOf, putItem, renameVault, restoreItem, revealItem, itemCode, setLevel, stopSync, storedVaults, syncDue, macShareNeeds } from '../pwstore.ts';
+import { checkMoveItems, copyConnected, createVault, deleteItem, deleteVault, generatePassword, importItems, itemsOf, moveItem, moveItems, overviewOf, putItem, renameVault, restoreItem, revealItem, itemCode, setLevel, splitSuggestionsOf, stopSync, storedVaults, syncDue, macShareNeeds } from '../pwstore.ts';
 
 // What an agent may do here (the setup agent makes the person's first vault, only while there is none, and imports into it, after the person said
 // yes on its card). It only adds: a vault, items, an import. Deleting, renaming, a lower level, revealing and copying
@@ -135,7 +136,10 @@ export function register(router: Router) {
             .map((v) => ({ slug: v.slug, name: v.name, manager: v.manager ?? 'onepassword', tier: v.tier, items: v.index?.length ?? null })),
         });
       }
-      if (method === 'GET' && parts.length === 4 && parts[3] === 'items') return json(res, 200, { items: itemsOf(p, parts[2]) });
+      if (method === 'GET' && parts.length === 4 && parts[3] === 'items') {
+        const suggestions = splitSuggestionsOf(p, parts[2]);
+        return json(res, 200, { items: itemsOf(p, parts[2]), ...(suggestions.length ? { suggestions } : {}) });
+      }
       if (method !== 'POST' || parts.length !== 3) return json(res, 404, { error: 'Not found' });
       const what = parts[2];
       if (byAgent(ctx) && !AGENT_OK.has(what)) return json(res, 403, { error: 'Only the person does that, in Settings › Passwords. Agents save and change logins with login_change.' });
@@ -182,6 +186,27 @@ export function register(router: Router) {
           const it = moveItem(p, body.slug, body.id, body.to);
           return json(res, 200, { item: { id: it.id, title: it.title } });
         }
+        case 'move-many': {
+          checkMoveItems(p, body.slug, body.ids);
+          let toSlug = body.to;
+          let created: { slug: string; name: string; level: string } | undefined;
+          if (body.newVault && typeof body.newVault === 'object') {
+            const nv = body.newVault as { name?: unknown; level?: unknown };
+            if (nv.level !== 'approval' && nv.level !== 'never') throw new Error('A protected vault must use "approval" or "never".');
+            const v = createVault(p, { name: nv.name, level: nv.level });
+            toSlug = v.slug;
+            created = { slug: v.slug, name: v.name, level: v.level };
+          }
+          let r: { moved: number; missing: number };
+          try {
+            r = moveItems(p, body.slug, body.ids, toSlug);
+          } catch (err) {
+            if (created && itemsOf(p, created.slug).length === 0) deleteVault(p, created.slug);
+            throw err;
+          }
+          changed(p);
+          return json(res, 200, { ...r, to: String(toSlug), ...(created ? { vault: created } : {}) });
+        }
         case 'reveal': {
           // A passkey's key stays on the server and the phones; the app shows only its account.
           const { passkey, ...secrets } = revealItem(p, body.slug, body.id);
@@ -212,7 +237,8 @@ export function register(router: Router) {
               trashNote = `${body.macPath} stays: the import was not complete.`;
             }
           }
-          return json(res, 200, { ...done, skipped: r.skipped, format: r.format, ...(trashed !== undefined ? { trashed, trashNote } : {}) });
+          const suggestions = splitSuggestionsOf(p, body.slug);
+          return json(res, 200, { ...done, skipped: r.skipped, format: r.format, ...(suggestions.length ? { suggestions } : {}), ...(trashed !== undefined ? { trashed, trashNote } : {}) });
         }
         case 'copy': {
           const r = await copyConnected(p, body.from, body.to, body.sync === true);

@@ -54,6 +54,20 @@ keep_setting() {
   printf '%s\n' "${val:-$def}"
 }
 
+# backup_time FILE: the time of the daily backup as HH:MM, from BACKUP_TIME in FILE (backup.env, read here, never run):
+# quoted or not and with or without the leading zero, as taskdesk-backup's shell reads it. Without it: 03:15. A value
+# that is no time of day (24:00, 7.30) keeps 03:15 and says so on stderr: systemd refuses it, the timer has no next run.
+backup_time() {
+  local t=""
+  [ -r "$1" ] && t="$(sed -n 's/^BACKUP_TIME=//p' "$1" | tail -1 | tr -d "'\"")"
+  if [[ $t =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
+    printf '%02d:%s\n' "$((10#${BASH_REMATCH[1]}))" "${BASH_REMATCH[2]}"
+    return
+  fi
+  [ -z "$t" ] || warn "BACKUP_TIME=$t in $1 is not a time of day (00:00 to 23:59): the backup runs at 03:15" >&2
+  echo 03:15
+}
+
 # le_lines < JOURNAL: Headscale's ACME lines, without the noise of TLS handshakes that carry no answer of Let's
 # Encrypt ("http: TLS handshake error from …: acme/autocert: missing certificate", EOF): mesh.sh's own check of the
 # certificate makes one every few seconds, so they filled the newest lines and hid Let's Encrypt's own error (#1198).

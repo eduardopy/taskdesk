@@ -16,6 +16,7 @@ import { mainCleanupModel, providerCleanup } from './speech/llm.ts';
 import { DEFAULT_CLEANUP_PROMPT, allWords, languagesOf, speechPrefs, spokenLanguage, type SpeechPrefs } from './speech/prefs.ts';
 import { download, ensureSilero, installedPath, isReady, sileroPath } from './speech/store.ts';
 import { makeSpeechTextCorrector, removeSpeechFillerWords } from './speech/words.ts';
+import { AMBIGUOUS_MARKS, applySnippets, spokenMarks } from './dictformat.ts';
 
 const MODELS = path.join(os.homedir(), '.taskdesk', 'models');
 const MODEL = path.join(MODELS, 'ggml-large-v3-turbo-q5_0.bin');
@@ -37,7 +38,7 @@ export function whisperThreads(cores = os.availableParallelism()): number {
 // Words Whisper gets wrong without a hint. The prompt also sets the style: punctuation, German and English mixed.
 // Add your own names and terms as "words": ["…"] in ~/.taskdesk/dictation.json (read at each service start).
 const BASE_VOCAB =
-  'Taskdesk, Linear, Claude, Claude Code, Opus, Sonnet, Haiku, PR, Pull Request, Merge, Staging, Deploy, Sentry, Slack, Electron, TypeScript, API, MCP, CLI, Repo, Branch, Commit';
+  'Taskdesk, Linear, Claude, Claude Code, Opus, Sonnet, Haiku, OpenAI, Whisper, PR, Pull Request, Merge, Staging, Deploy, Sentry, Slack, Electron, TypeScript, API, MCP, CLI, Repo, Branch, Commit, Preview, Bug, Default';
 function ownWords(): string[] {
   try {
     const w = (JSON.parse(fs.readFileSync(path.join(os.homedir(), '.taskdesk', 'dictation.json'), 'utf8')) as { words?: unknown }).words;
@@ -449,14 +450,15 @@ export function localLanguage(m: SpeechModel, lang: string, p: Pick<SpeechPrefs,
   return mine.find((l) => m.languages.includes(l)) ?? effectiveLanguage(m, lang);
 }
 
-/** The text fixes every engine gets: hallucinated silence out, the person's words in their spelling, filler words out. */
+/** The text fixes every engine gets: hallucinated silence out, the person's words in their spelling, filler words out,
+ *  unambiguous spoken punctuation ("neuer Absatz", "Fragezeichen", …). */
 export function finishText(raw: string, p: SpeechPrefs, language: string): string {
   let text = raw.replace(/\s+/g, ' ').trim();
   if (HALLUCINATIONS.test(text)) return '';
   const all = allWords(p);
   text = makeSpeechTextCorrector(all.map((w) => w.term), all)(text);
   if (p.removeFillers) text = removeSpeechFillerWords(text, language === 'auto' ? (guessLanguage(text) ?? undefined) : language);
-  return text;
+  return spokenMarks(text);
 }
 
 /** whisper.cpp here or the cloud keys of before (Automatic without a downloaded model). */
@@ -476,9 +478,10 @@ async function legacyTranscribe(wav: Buffer, language: string, opts: { person?: 
   return localTranscribe(wav, language, opts.signal);
 }
 
-/** A server without a cloud key sets up local speech to text by itself, so the mic works without a step
- *  (TASKDESK_SPEECH_AUTO=off: never):
- *  - no downloaded model: the recommended English+German one for this hardware is downloaded once. whisper.cpp
+/** Local speech to text on a server without a cloud key:
+ *  - no downloaded model: nothing is downloaded by default (a download nobody chose can fill a small machine; speech to
+ *    text runs on each person's device with Apple Speech, a cloud key, or a model that fits from Settings › Voice).
+ *    With TASKDESK_SPEECH_AUTO=on an admin lets it download the recommended English+German one once. whisper.cpp
  *    large-v3-turbo (install-server.sh) counts only on a server with a GPU: on a CPU-only one it needed 118 s for a
  *    1.8 s clip (#1238), while the CPU pick (Parakeet class) needs about 2 s for 30 s;
  *  - every downloaded model is then timed once on a short clip (speech/bench.ts). One too slow here is skipped by
@@ -486,10 +489,11 @@ async function legacyTranscribe(wav: Buffer, language: string, opts: { person?: 
  *    slow here instead of every voice message running into a timeout. */
 export async function speechFirstRun(deps: { tier?: () => Promise<'cpu' | 'accelerated'>; get?: (m: SpeechModel) => Promise<unknown>; time?: (m: SpeechModel) => Promise<void> } = {}): Promise<void> {
   if (!isServer() || process.env.TASKDESK_SPEECH_AUTO === 'off' || !engineSupported()) return;
+  const auto = process.env.TASKDESK_SPEECH_AUTO === 'on';
   if (CLOUD_KEY() || SERVER_OPENROUTER()) return; // the cloud goes first there anyway
   const tier = await (deps.tier ?? speechTier)();
   const have = SPEECH_MODELS.filter((m) => isReady(m));
-  if (!have.length) {
+  if (!have.length && auto) {
     if (localDictation() && tier === 'accelerated') return;
     const m = setupModel(SPEECH_MODELS, ['en', 'de'], tier);
     if (!m) return;
@@ -504,7 +508,7 @@ export async function speechFirstRun(deps: { tier?: () => Promise<'cpu' | 'accel
     have.push(m);
   }
   for (const m of have) if (!benchOf(m.id)) await (deps.time ?? benchModel)(m).catch((e: Error) => console.error(`[speech] benchmark ${m.name}: ${e.message}`));
-  if (localDictation() && !benchOf(WHISPER_CPP) && have.every((m) => isSlow(m.id))) recordBench(WHISPER_CPP, 0, 0, { slow: true, why: 'the lighter local models were too slow here' });
+  if (have.length > 0 && localDictation() && !benchOf(WHISPER_CPP) && have.every((m) => isSlow(m.id))) recordBench(WHISPER_CPP, 0, 0, { slow: true, why: 'the lighter local models were too slow here' });
 }
 
 /** Times a downloaded model on this machine: one run to load it, then the short clip (no voice detector, so the model
@@ -585,8 +589,9 @@ let llmReady: Promise<void> | null = null;
 const CLEANUP_PROMPT = `You clean up dictated text before it is typed into a chat, an email or a document.
 Rules:
 - Keep the speaker's language: German stays German, English stays English, mixed stays mixed. Never translate.
+- Speakers often mix English words, technical terms and product names into non-English sentences (German, French, Spanish, Dutch, etc.), and speech recognition often mangles them phonetically ("Open-A" -> "OpenAI", "bei Default" -> "by default", "Poll Request" -> "Pull Request"). Restore clearly intended English words and terms to clean English spelling while keeping the rest of the sentence in the speaker's language.
 - Keep their words, tone and meaning. Do not summarize, shorten content, or add anything.
-- Remove filler words (ähm, äh, hm, also at the start, uh, um, you know), stutters, false starts and repeated words.
+- Remove hesitation sounds and filler words (ähm, äh, öhm, hm, also at the start, sozusagen, halt, uh, um, you know, basically when they add no meaning), stutters, false starts and repeated words.
 - When the speaker corrects themselves ("nein, ich meine …", "sorry, …", "actually …"), keep only the corrected version.
 - Fix punctuation, capitalization and obvious speech recognition errors. Write numbers, dates and times as digits when that reads better.
 - Use a list ("- " per item, each item starts with a capital letter) only when the speaker clearly lists several items ("erstens …", "first …, second …").
@@ -602,6 +607,10 @@ const EXAMPLES: [string, string][] = [
   [
     'so um I think we should uh we should ship the the fix today and you know tell the team',
     'I think we should ship the fix today and tell the team.',
+  ],
+  [
+    'wir sollten den Poll Request für Open-A heute noch reinmergen und das bei Default testen',
+    'Wir sollten den Pull Request für OpenAI heute noch reinmergen und das by default testen.',
   ],
   [
     'also erstens die Rechnung schicken zweitens äh den Termin bestätigen und drittens Alex anrufen',
@@ -649,6 +658,7 @@ export function needsCleanup(text: string): boolean {
     /\b(äh+m?|öhm|ähem|hm+|uh+|uhm|erm|ehm)\b|\bum,|^\s*(also|so|okay|ok)\b,?\s+(äh|ähm|ich|wir|du|i|we|you|so)\b/i.test(text) ||
     /\b(ich meine|nein,? (ich meine|eher|lieber|doch|warte)|besser gesagt|oder besser|korrektur|sorry|i mean|actually|scratch that|no wait)\b/i.test(text) ||
     /\b(erstens|zweitens|drittens|firstly|secondly|thirdly|first of all)\b/i.test(text) ||
+    AMBIGUOUS_MARKS.test(text) ||
     /\b(\p{L}+)\s+\1\b/iu.test(text)
   );
 }
@@ -708,11 +718,39 @@ function keepCleaned(text: string, out: string): string {
  *  Falls back to the raw text when the model is missing, slow or answers something else. */
 const SHARED_CLEANUP_MAX = 6000; // about 5 minutes of speech
 
-export async function cleanup(raw: string, person?: string | null): Promise<string> {
-  const text = raw.trim();
+/** The text already in the box where dictated text goes in: before and after the cursor. */
+export type BoxDraft = { before: string; after: string };
+/** How much of the box goes along on each side of the cursor (the nearest part). */
+export const BOX_CONTEXT_MAX = 1500;
+
+/** The box's text for a clean-up: it tells the topic, names and terms, so misheard words are fixed the way the box
+ *  writes them. Empty when the box is empty. */
+export function boxContext(draft?: BoxDraft | null): string {
+  const before = (draft?.before ?? '').slice(-BOX_CONTEXT_MAX);
+  const after = (draft?.after ?? '').slice(0, BOX_CONTEXT_MAX);
+  if (!before.trim() && !after.trim()) return '';
+  return `The transcript will be inserted at the cursor between box_before and box_after. Use the box's text and the insertion point to resolve ambiguity and correct likely recognition errors in the transcript: it can clarify the topic, references, terminology and how the new speech fits with nearby text. Prefer an interpretation supported by the box when the speech plausibly matches it. Do not invent content, change clear speech, or include the box's text in the result.
+<box_before>
+${before}
+</box_before>
+<box_after>
+${after}
+</box_after>`;
+}
+
+/** A box draft from a request (query or JSON body); null when it carries none. */
+export function boxDraftOf(before: unknown, after: unknown): BoxDraft | null {
+  const b = typeof before === 'string' ? before.slice(-BOX_CONTEXT_MAX) : '';
+  const a = typeof after === 'string' ? after.slice(0, BOX_CONTEXT_MAX) : '';
+  return b.trim() || a.trim() ? { before: b, after: a } : null;
+}
+
+export async function cleanup(raw: string, person?: string | null, draft?: BoxDraft | null): Promise<string> {
   const p = speechPrefs(person);
-  if (!p.cleanup.on) return text;
-  if (text.split(/\s+/).length < 4) return text; // a few words: nothing to clean, no wait
+  const done = (t: string) => (p.snippets.length ? applySnippets(t, p.snippets).text : t);
+  const text = spokenMarks(raw.trim());
+  if (!p.cleanup.on) return done(text);
+  if (text.split(/\s+/).length < 4) return done(text); // a few words: nothing to clean, no wait
   const names = [...p.words.map((w) => w.term), VOCAB].join(', ');
   // The person's pick, else a cheap model of their main provider (Haiku on Claude); the older automatic path (the
   // local Qwen on a Mac, OpenAI with the server's key) only when the main provider has no quick call or it failed.
@@ -721,18 +759,18 @@ export async function cleanup(raw: string, person?: string | null): Promise<stri
     // On a shared server a Claude clean-up runs on the server's shared login (no task, no account of the person's own):
     // there it only ever cleans up, with the default instructions and a dictation's length, so it is no free model call.
     const shared = isMultiplayer() && listProviders().find((x) => x.id === choice.provider)?.kind === 'claude';
-    if (shared && text.length > SHARED_CLEANUP_MAX) return text;
+    if (shared && text.length > SHARED_CLEANUP_MAX) return done(text);
     const system = `${(!shared && p.cleanup.prompt) || DEFAULT_CLEANUP_PROMPT}\n\nThe transcript is inside <transcript> tags. Reply with the cleaned text only.\nNames and terms the speaker uses: ${names}`;
     try {
-      const out = await providerCleanup(choice, system, text, person);
-      if (out.trim()) return keepCleaned(text, out);
+      const out = await providerCleanup(choice, system, text, person, boxContext(draft));
+      if (out.trim()) return done(keepCleaned(text, out));
     } catch (e) {
       if (p.cleanup.model) throw e;
       console.error(`[dictate] clean-up on ${choice.provider}/${choice.model}: ${(e as Error).message}`);
     }
   }
   touchIdle();
-  if (!needsCleanup(text) && !p.cleanup.prompt) return text; // nothing a clean-up would fix: no wait
+  if (!needsCleanup(text) && !p.cleanup.prompt) return done(text); // nothing a clean-up would fix: no wait
   const messages = [
     { role: 'system', content: `${p.cleanup.prompt || CLEANUP_PROMPT}\nNames and terms the speaker uses: ${names}` },
     ...EXAMPLES.flatMap(([q, a]) => [
@@ -748,14 +786,14 @@ export async function cleanup(raw: string, person?: string | null): Promise<stri
     // raw (a good transcript, only unpolished) and the model is warm again for the next.
     if (!(await llmUp())) {
       ensureLlm().catch(() => {});
-      return text;
+      return done(text);
     }
     await ensureLlm();
     out = await chat(`http://127.0.0.1:${LLM_PORT}/v1/chat/completions`, {}, { messages, temperature: 0, max_tokens, cache_prompt: true });
   } else if (CLOUD_KEY()) {
     out = await chat('https://api.openai.com/v1/chat/completions', { authorization: `Bearer ${CLOUD_KEY()}` }, { model: CLOUD_LLM, messages, temperature: 0, max_tokens });
   } else throw new Error('cleanup-not-installed');
-  return keepCleaned(text, out.replace(/<\/?dictation>/g, '').trim());
+  return done(keepCleaned(text, out.replace(/<\/?dictation>/g, '').trim()));
 }
 
 async function chat(url: string, headers: Record<string, string>, body: Record<string, unknown>): Promise<string> {

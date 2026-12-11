@@ -51,3 +51,24 @@ test('no Claude account on the server at all: "no model connected" with where to
   assert.doesNotMatch(said, /usage limit|usage cap|all limited/i);
   assert.ok(!fs.existsSync(path.join(log, 'started')), 'no session started');
 });
+
+test('the model connected after that: the task goes on without a word about a usage limit (#1361)', async () => {
+  const task = store.createTask({ prompt: 'p', cwd: work, model: 'opus', owner: 'sam', createdBy: { kind: 'person', person: 'sam' } });
+  await send(task.id, 'hello', 'continue', 'person', undefined, { person: 'sam' });
+  assert.equal(store.getTask(task.id)!.limitNoModel, true);
+  // A provider that answers nothing (the turn after the note ends at once; only the note counts here).
+  fs.writeFileSync(path.join(data, 'providers.json'), JSON.stringify([
+    { id: 'or-test', kind: 'openrouter', name: 'OpenRouter', baseUrl: 'http://127.0.0.1:9', key: 'OPENROUTER_API_KEY', models: ['z-ai/glm-5.4'] },
+  ]));
+  try {
+    const { resumeLimited } = await import('./runner.ts');
+    assert.ok(resumeLimited({ provider: 'or-test', model: 'z-ai/glm-5.4' }, true) >= 1);
+    const notes = () => store.getEvents(task.id).filter((e) => e.kind === 'user' && e.by === 'system').map((e) => (e.kind === 'user' ? e.text : '')).join('\n');
+    for (let i = 0; i < 100 && !notes(); i++) await new Promise((r) => setTimeout(r, 50));
+    const note = notes();
+    assert.match(note, /moved this task to OpenRouter\. Continue where you stopped\./, note);
+    assert.doesNotMatch(note, /usage limit/i);
+  } finally {
+    fs.rmSync(path.join(data, 'providers.json'), { force: true });
+  }
+});

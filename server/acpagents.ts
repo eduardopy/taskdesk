@@ -13,7 +13,7 @@
 // On a shared server each agent runs as the task's owner through the run-as wrapper's mode `acp-<id>`, which starts
 // exactly `system` (root-owned, installed by scripts/install-acp-agent.sh from deploy/acp-agents.json); never a path
 // the service or a person gives. Pure, no imports with side effects. Tests: acpagents.test.ts.
-import type { OptionChoice, OptionDescriptor, Traits } from '../web/modeloptions.ts';
+import { preferMedium, reasoningOf, type OptionChoice, type OptionDescriptor, type Traits } from '../web/modeloptions.ts';
 
 export type AcpVendor = 'google' | 'amazon' | 'meta' | 'cursor' | 'github' | 'alibaba' | 'open';
 
@@ -285,7 +285,7 @@ export function sessionOptions(s: AcpSession, spec?: Pick<AcpAgentSpec, 'fullAcc
     }
     if (out.length >= MAX_OPTIONS) break;
   }
-  return out;
+  return out.map(preferMedium);
 }
 
 // ---- Model, picks and full access → requests ----
@@ -311,6 +311,15 @@ export function modelCall(s: AcpSession, sessionId: string, model: string): AcpC
   return { method: 'session/set_model', params: { sessionId, modelId: model } };
 }
 
+/** Older Antigravity tasks stored the CLI's model-and-effort id. ACP exposes two choices. */
+export function antigravityModel(s: AcpSession, model: string) {
+  const match = /^(gemini-.+)-(low|medium|high|xhigh)$/.exec(model);
+  if (!match) return null;
+  const { models } = sessionModels(s);
+  if (models.some((m) => m.id === model) || !models.some((m) => m.id === match[1])) return null;
+  return { model: match[1], effort: match[2] };
+}
+
 /** A value the live option takes: a listed choice of a select, a boolean for a switch. */
 function takes(o: AcpConfigOption, v: unknown): v is string | boolean {
   if (o.type === 'boolean') return typeof v === 'boolean';
@@ -319,15 +328,24 @@ function takes(o: AcpConfigOption, v: unknown): v is string | boolean {
 
 /** The task's picks as set_config_option calls: only options the live session has, only values it lists, only changes. */
 export function traitCalls(s: AcpSession, sessionId: string, traits: Traits | undefined, spec?: Pick<AcpAgentSpec, 'fullAccess' | 'fullAccessModes'>): AcpCall[] {
+  const reasoning = reasoningOf(sessionOptions(s, spec));
+  const recommended = reasoning?.type === 'select' ? reasoning.options.find(o => o.isDefault)?.id : undefined;
   const calls: AcpCall[] = [];
   const mine = owned(s, spec);
   for (const o of s.configOptions ?? []) {
     if (!okId(o.id) || isModel(o) || o.category === 'model' || mine.has(o.id)) continue;
-    const v = traits?.[o.id];
+    const v = traits?.[o.id] ?? (reasoning?.id === o.id ? recommended : undefined);
     if (v === undefined || !takes(o, v) || o.currentValue === v) continue;
     calls.push({ method: 'session/set_config_option', params: { sessionId, configId: o.id, value: v } });
   }
   return calls;
+}
+
+/** For short one-shot calls (routing, summaries): set a session's reasoning/thought_level option to its lowest choice. */
+export function lowReasoningCalls(s: AcpSession, sessionId: string, spec?: Pick<AcpAgentSpec, 'fullAccess' | 'fullAccessModes'>): AcpCall[] {
+  const reasoning = reasoningOf(sessionOptions(s, spec));
+  const low = reasoning?.type === 'select' ? reasoning.options.find((o) => /^(minimal|low|none)$/i.test(o.id))?.id : undefined;
+  return reasoning && low ? traitCalls(s, sessionId, { [reasoning.id]: low }, spec) : [];
 }
 
 /** The calls that give the session full access: the agent's own settings, else a full-access mode it lists. */
@@ -385,17 +403,17 @@ export const withInstructions = (instructions: string, message: string) => `<tas
 // ---- Options learned per agent and model (the picker shows them before a task runs) ----
 
 /** agent id → model id → its options (T3's learnedModelOptions): filled by the status probe and every turn. */
-export type Learned = Record<string, { models: { id: string; label: string }[]; current?: string; options: Record<string, OptionDescriptor[]> }>;
+export type Learned = Record<string, { models: { id: string; label: string }[]; current?: string; defaultModel?: string; options: Record<string, OptionDescriptor[]> }>;
 
 /** `learned` with what one session reported for `model` (its default model when ''); the model list when it has one. */
-export function learn(learned: Learned, agent: string, s: AcpSession, model: string, spec?: Pick<AcpAgentSpec, 'fullAccess' | 'fullAccessModes'>): Learned {
+export function learn(learned: Learned, agent: string, s: AcpSession, model: string, spec?: Pick<AcpAgentSpec, 'fullAccess' | 'fullAccessModes'>, fresh = false): Learned {
   const prev = learned[agent] ?? { models: [], options: {} };
   const { models, current } = sessionModels(s);
   const key = model || current || '';
   // The newest last; at most MAX_CHOICES models' options per agent (the oldest go).
   const { [key]: _, ...rest } = prev.options;
   const options = Object.fromEntries([...Object.entries(rest), [key, sessionOptions(s, spec)] as const].slice(-MAX_CHOICES));
-  return { ...learned, [agent]: { models: models.length ? models : prev.models, ...(current ?? prev.current ? { current: current ?? prev.current } : {}), options } };
+  return { ...learned, [agent]: { ...prev, models: models.length ? models : prev.models, ...(current ? { current } : {}), ...(fresh && current ? { defaultModel: current } : {}), options } };
 }
 
 /** The options learned for a model; '' is the agent's default model. A model no session reported yet shows the default
@@ -403,5 +421,5 @@ export function learn(learned: Learned, agent: string, s: AcpSession, model: str
 export function learnedOptions(learned: Learned, agent: string, model: string): OptionDescriptor[] | undefined {
   const a = learned[agent];
   if (!a) return undefined;
-  return a.options[model] ?? (a.current ? a.options[a.current] : undefined) ?? a.options[''];
+  return (a.options[model] ?? (a.current ? a.options[a.current] : undefined) ?? a.options[''])?.map(preferMedium);
 }

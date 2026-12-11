@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -50,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,7 +74,15 @@ fun PreviewsButton(previews: List<TaskItem.PreviewRef>, fresh: Boolean = false, 
     var menu by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { if (previews.size == 1) onOpen(previews[0]) else menu = true }) {
-            Icon(Glyphs.Preview, if (previews.size == 1) tr("Open the preview") else tr("Previews ({n})", "n" to previews.size), tint = if (fresh) p.info else androidx.compose.ui.graphics.Color.Unspecified)
+            Box {
+                Icon(Glyphs.Preview, if (previews.size == 1) tr("Open the preview") else tr("Previews ({n})", "n" to previews.size), tint = if (fresh) p.info else androidx.compose.ui.graphics.Color.Unspecified)
+                // A dot while the agent's newest page was not opened on this phone (#1413).
+                if (fresh) Box(
+                    Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-3).dp).size(9.dp)
+                        .background(p.bg, androidx.compose.foundation.shape.CircleShape).padding(1.5.dp)
+                        .background(p.info, androidx.compose.foundation.shape.CircleShape),
+                )
+            }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             Text(tr("Previews"), style = MaterialTheme.typography.labelMedium, color = p.inkFaint, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
@@ -104,21 +115,25 @@ private fun shownAgo(at: Double, now: Double): String {
     return if (h < 24) tr("{n} h", "n" to h) else tr("{n} d", "n" to Math.round(h / 24.0))
 }
 
-/** Under the chat's bar while the agent's newest page is not shown: "Opened in the preview", Open, Not now. */
+/**
+ * Pinned at the bottom of the chat, right above the reply box, while the agent's newest page has not been opened on
+ * this phone (#1413): it stays until it is opened, also when the person comes to the chat later (a notification, the
+ * list, after the background). Open preview shows it full screen (beside the chat where the window has room).
+ */
 @Composable
-fun PreviewBanner(preview: TaskItem.PreviewRef, open: () -> Unit, dismiss: () -> Unit) {
+fun PreviewPending(preview: TaskItem.PreviewRef, modifier: Modifier = Modifier, open: () -> Unit) {
     val p = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().background(p.info.copy(alpha = 0.12f)).clickable(onClick = open).padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).background(p.info.copy(alpha = 0.12f))
+            .clickable(onClickLabel = tr("Open preview"), onClick = open).padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Glyphs.Preview, null, tint = p.info, modifier = Modifier.padding(end = 12.dp))
+        Icon(Glyphs.Preview, null, tint = p.info, modifier = Modifier.padding(end = 10.dp))
         Column(Modifier.weight(1f)) {
-            Text(tr("Opened in the preview"), style = MaterialTheme.typography.labelSmall, color = p.inkMuted)
+            Text(tr("New in the preview"), style = MaterialTheme.typography.labelSmall, color = p.inkMuted)
             Text(Previews.nameOf(preview.url, preview.label), color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
         }
-        TextButton(onClick = open) { Text(tr("Open")) }
-        IconButton(onClick = dismiss) { Icon(Icons.Filled.Close, tr("Not now"), tint = p.inkMuted) }
+        androidx.compose.material3.Button(onClick = open) { Text(tr("Open preview")) }
     }
 }
 

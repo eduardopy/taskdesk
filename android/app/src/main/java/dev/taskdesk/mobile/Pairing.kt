@@ -82,6 +82,10 @@ data class Pairing(val host: String, val port: Int, val token: String, val mesh:
         fun computerCodeHint(): String =
             tr("This code is for a computer. On a computer that is in already, open Settings › Taskdesk network › Add a phone and scan that code.")
 
+        /** Full error text for a `taskdesk://join` link that could not be used (#1358). */
+        fun joinLinkError(link: String): String =
+            if (isComputerJoin(link)) computerCodeHint() else tr("Not a Taskdesk network join code.")
+
         private fun query(raw: String): Map<String, String> = raw.split('&').mapNotNull {
             val i = it.indexOf('=')
             if (i <= 0) null else it.substring(0, i) to URLDecoder.decode(it.substring(i + 1), "UTF-8")

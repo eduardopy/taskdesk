@@ -663,6 +663,40 @@ describe('service: server mode refuses requests from this machine', () => {
       r.end();
     });
 
+  test('provider sharing: shared by default, admins can restrict, members can order and select only granted accounts', async (t) => {
+    const as = (login: string, method: string, url: string, body?: unknown) => req({ socketPath: svc.sock }, method, url, serve(REMOTE, { 'Tailscale-User-Login': login }), body);
+    t.after(() => fs.writeFileSync(path.join(svc.td, 'providers.json'), '[]'));
+    fs.writeFileSync(path.join(svc.td, 'providers.json'), JSON.stringify([{ id: 'vendor-test', kind: 'ollama', name: 'Local test', models: [] }]));
+    const endpoint = '/api/providers/vendor-test';
+    const action = (who: string, method: string, body: unknown) => as(who + '@example.com', 'POST', endpoint + '/' + method, body);
+    const list = async (who: string) => {
+      const r = await as(who + '@example.com', 'GET', '/api/providers');
+      assert.equal(r.status, 200, r.body);
+      return r.json().providers.find((p: { id: string }) => p.id === 'vendor-test').accountGrants as { id: string; source: string; owner: string; sharedWith: string[] }[];
+    };
+    const [company] = await list('ann');
+    const bobGrants = await list('bob');
+    const own = bobGrants.find((g) => g.source === 'bob')!;
+    assert.equal(company.source, 'ann');
+    assert.equal(company.owner, 'company');
+    assert.deepEqual(company.sharedWith, ['*']);
+    assert.equal(bobGrants.length, 2);
+    // Restricting ann's grant hides it from bob and blocks ordering/selection.
+    assert.equal((await action('bob', 'sharing', { accountId: company.id, sharedWith: [] })).status, 403);
+    assert.equal((await action('ann', 'sharing', { accountId: company.id, owner: 'ann', sharedWith: [] })).status, 200);
+    assert.equal((await action('bob', 'account-order', { order: [company.id] })).status, 400);
+    assert.equal((await action('bob', 'select-account', { pin: company.id })).json().account.id, own.id);
+    assert.equal((await action('ann', 'sharing', { accountId: company.id, owner: 'company', sharedWith: ['bob'] })).status, 200);
+    assert.equal((await list('bob')).length, 2);
+    assert.equal((await action('bob', 'account-order', { order: [company.id, own.id] })).status, 200);
+    const selected = (await action('bob', 'select-account', {})).json().account;
+    assert.equal(selected.id, company.id);
+    assert.deepEqual(Object.keys(selected).sort(), ['id','owner','sharedWith','source']);
+    assert.equal((await action('ann', 'sharing', { accountId: company.id, sharedWith: [] })).status, 200);
+    assert.equal((await action('bob', 'select-account', { pin: company.id })).json().account.id, own.id);
+    assert.equal((await list('bob')).length, 1);
+  });
+
   test('a request from another tailnet device acts as its login', async () => {
     const r = await req({ socketPath: svc.sock }, 'GET', '/api/me', serve(REMOTE));
     assert.equal(r.status, 200, r.body);

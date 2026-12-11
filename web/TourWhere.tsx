@@ -7,14 +7,17 @@
 // with the providers' steps from electron/setupclaim.cjs (CREATE, createSteps) and, first on the provider screen, one
 // prompt for any coding agent (anyPrompt: a server the person has, or a new one at any provider).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Badge, Button, Dialog } from './ui.tsx';
+import { Badge, Button, Dialog, Skeleton } from './ui.tsx';
 import { I } from './icons.tsx';
+import { Input } from './components/ui/input.tsx';
+import { Label } from './components/ui/label.tsx';
 import { Mascot } from './Mascot.tsx';
 import { TourChoice } from './TourChoice.tsx';
 import { isTyping } from './typing.ts';
 import { serverText, useT, useTN } from './i18n.ts';
 import { pastedJoin } from './joinpaste.ts';
 import { ProviderLogo } from './providerlogos.tsx';
+import { helpPrompt } from './setupprompt.ts';
 
 /** Where Taskdesk Cloud will be announced (a plain link for now). */
 export const CLOUD_URL = 'https://taskdesk.dev/cloud';
@@ -51,50 +54,6 @@ type Part = 'pick' | 'server' | 'provider' | 'watch';
 const plain = (e: KeyboardEvent) => !e.metaKey && !e.ctrlKey && !e.altKey;
 const copy = (text: string) => navigator.clipboard?.writeText(text).catch(() => {});
 const ENDED = ['joined', 'gone', 'tampered', 'expired', 'noreport'];
-
-/** For a coding agent: the failed step and the server's log, to find out what went wrong. */
-export function failurePrompt(v: SetupView): string {
-  const failed = v.steps.find((s) => s.status === 'failed');
-  return [
-    `My new Taskdesk server's setup stopped${failed ? ` at "${failed.label}"` : ''}${failed?.text ? `: ${failed.text}` : '.'}`,
-    v.server.ip ? `The server: ${[v.server.ip, v.server.meshHost, v.server.providerName].filter(Boolean).join(' · ')} (Ubuntu 24.04).` : '',
-    'Find out why from the log below (and on the server if you can reach it), and tell me how to fix it. The installer is https://taskdesk.dev/install.sh; running it again on the server goes on where it stopped.',
-    '',
-    'What the server logged:',
-    '```',
-    ...v.log,
-    '```',
-    '',
-  ]
-    .filter((l, i) => l || i > 2)
-    .join('\n');
-}
-
-/** For a coding agent: the server is not reachable (firewall) or the watch shows an error; what to open and where. */
-export function fixPrompt(v: SetupView): string {
-  const where = [v.server.ip, v.server.meshHost, v.server.provider !== 'other' ? v.server.providerName : ''].filter(Boolean).join(' · ');
-  const port = (x?: string) => (x === 'ok' ? 'open' : x === 'fail' ? 'closed' : 'not checked yet');
-  return [
-    `My new Taskdesk server${where ? ` (${where}, Ubuntu 24.04)` : ''} is installing itself, and the Taskdesk desktop app reports a problem.`,
-    v.error ? `The app shows: ${v.error}` : null,
-    v.checks.tcp || v.checks.udp ? `Checked from my computer: 443/tcp ${port(v.checks.tcp)}, 3478/udp ${port(v.checks.udp)}.` : null,
-    v.fix ? `The app's hint for ${v.fix.name}: open ${v.fix.ports}. ${v.fix.text}` : null,
-    '',
-    'The server must accept 443/tcp, 3478/udp and 41642/udp inbound from anywhere. Open them in the firewall in front of it (the provider\'s cloud firewall or security group) with the provider\'s CLI or API and my existing login, or tell me exactly where to click in its console. Never ask me to paste an API token into the chat. Do not reinstall the server: the install goes on by itself once the ports are open, and the app joins it when it is ready.',
-    ...(v.log.length ? ['', 'What the server logged:', '```', ...v.log, '```'] : []),
-    '',
-  ]
-    .filter((l) => l !== null)
-    .join('\n');
-}
-
-/** The watch screen's one "Copy for my agent": a failed step's log first, else the reachability problem or error. */
-export function helpPrompt(v: SetupView | undefined): string {
-  if (!v) return '';
-  if (v.phase === 'failed' && v.log.length) return failurePrompt(v);
-  if (v.fix || v.error) return fixPrompt(v);
-  return '';
-}
 
 /**
  * `warn`/`setWarn`: the "Only on this computer?" dialog (the tour's Skip opens it too). `onHere`: this computer after
@@ -359,9 +318,10 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
                 joinNow();
               }}
             >
-              <label className="tour-field">
-                <span>{tr('Your server’s join code')}</span>
-                <input
+              <div className="tour-field">
+                <Label htmlFor="tour-join-code">{tr('Your server’s join code')}</Label>
+                <Input
+                  id="tour-join-code"
                   autoFocus
                   value={code}
                   onChange={(e) => {
@@ -373,7 +333,7 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
                   autoComplete="off"
                   disabled={joining}
                 />
-              </label>
+              </div>
               {joinErr && <p className="tm-note err">{joinErr}</p>}
               <p className="tour-note">{tn('The server’s setup showed it at the end (also in the SSH login message). Lost it? Run {cmd} on the server, or make one in its Settings › Taskdesk network. On a tailnet its https address works too.', { cmd: <code>sudo taskdesk-join</code> })}</p>
             </form>
@@ -384,7 +344,7 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
               {tr('Back')}
             </Button>
             {opt === 'join' ? (
-              <Button variant="primary" kbd="↵" disabled={!code.trim() || joining} onClick={joinNow}>
+              <Button busy={joining} variant="primary" kbd="↵" disabled={!code.trim() || joining} onClick={joinNow}>
                 {joining ? tr('Joining…') : tr('Join')}
               </Button>
             ) : (
@@ -486,7 +446,7 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
             <ul className="tour-checks tw-watch">
               {v.steps.map((s) => (
                 <li key={s.id} className={`tour-check tw-${s.status}`}>
-                  <span className="tour-check-mark">{s.status === 'done' ? <I.check /> : s.status === 'running' ? <span className="spin sm" /> : s.status === 'failed' ? '!' : ''}</span>
+                  <span className="tour-check-mark">{s.status === 'done' ? <I.check /> : s.status === 'running' ? <Skeleton shape="circle" /> : s.status === 'failed' ? '!' : ''}</span>
                   <span className="tour-check-text">
                     <b>{serverText(s.label)}</b>
                     {s.id === 'start' && v.server.ip ? (

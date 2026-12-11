@@ -4,6 +4,10 @@
 // ⇧ or the middle button open it on this device. Tasks on the person's Mac keep opening links here.
 import type { Task } from './api.ts';
 
+/** A page of Taskdesk itself (`#/settings/voice`, `#/todos`, …): opens here in the app, never in a new window (where the
+ *  desktop app hands it to the system browser on 127.0.0.1 and nothing opens). Link chips and Markdown links alike. */
+export const appPage = (href: string | null | undefined): boolean => !!href && href.startsWith('#/');
+
 /** The place id of the person's Mac in server mode (server/macplace.ts). */
 const MAC_PLACE = 'my-mac';
 

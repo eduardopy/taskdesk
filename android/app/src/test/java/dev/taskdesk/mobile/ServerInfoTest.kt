@@ -84,4 +84,20 @@ class ServerInfoTest {
             assertEquals(str(o["name"]), str(o["out"]), ServerInfo.serverVersion(str(i["version"]), str(i["commit"])))
         }
     }
+
+    @Test
+    fun channelSwitchingRules() {
+        assertEquals("stable", ServerInfo.channelId(null))
+        assertEquals("stable", ServerInfo.channelId("stable"))
+        assertEquals("beta", ServerInfo.channelId("beta"))
+        assertEquals("edge", ServerInfo.channelId("edge"))
+        assertEquals("edge", ServerInfo.channelId("trunk"))
+        assertEquals("Edge", ServerInfo.channelName("trunk"))
+
+        assertEquals(true, ServerInfo.canSwitchChannel(ServerUpdate(installed = true, admin = true)))
+        assertEquals(false, ServerInfo.canSwitchChannel(ServerUpdate(installed = false, admin = true)))
+        assertEquals(false, ServerInfo.canSwitchChannel(ServerUpdate(installed = true, admin = false)))
+        assertEquals(false, ServerInfo.canSwitchChannel(ServerUpdate(installed = true, admin = null)))
+        assertEquals(false, ServerInfo.canSwitchChannel(null))
+    }
 }

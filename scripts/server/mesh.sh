@@ -21,7 +21,8 @@
 #  3. The access rule: every person's devices may reach only this server (tag:taskdesk), never each other's.
 #  4. The server's own node: a second tailscaled in userspace (taskdesk-mesh.service; the system's Tailscale, if any,
 #     is not touched), logged in with a tagged key, with `serve` on port 80 (the web UI, to /run/taskdesk/http.sock,
-#     forwarding the device's person as Tailscale-User-Login) and 5272 (the phone listener).
+#     forwarding the device's person as Tailscale-User-Login), 5272 (the phone listener) and 22 (TCP to sshd on
+#     127.0.0.1, so SSH keys still decide access).
 #  5. /usr/local/sbin/taskdesk-join (scripts/server/taskdesk-join: a join code later); /etc/taskdesk/env:
 #     TASKDESK_MESH_CONTROL, TASKDESK_MESH_NAME, TASKDESK_TAILSCALE_BIN (the shim that asks both networks), the
 #     server's mesh name in TASKDESK_PUBLIC_HOSTS; the service joins group headscale (its CLI socket) and restarts.
@@ -301,10 +302,13 @@ else
   ok "on the network ($($NODE ip -4 | head -1))"
 fi
 if dry; then
-  info "would serve :80 → $SOCK and :$MOBILE_PORT → 127.0.0.1:$MOBILE_PORT on the node"
+  info "would serve :80 → $SOCK, :$MOBILE_PORT → 127.0.0.1:$MOBILE_PORT and :22 → 127.0.0.1:22 on the node"
 else
   $NODE serve --bg --http=80 "unix:$SOCK" >/dev/null && ok "web UI on http://$MESH_NAME (the network only)"
   $NODE serve --bg --http="$MOBILE_PORT" "http://127.0.0.1:$MOBILE_PORT" >/dev/null && ok "phone listener on $MESH_NAME:$MOBILE_PORT"
+  if have sshd || [ -x /usr/sbin/sshd ]; then
+    $NODE serve --bg --tcp=22 "tcp://127.0.0.1:22" >/dev/null && ok "SSH on $MESH_NAME:22 (the network only)"
+  fi
 fi
 
 step "5. Taskdesk settings"

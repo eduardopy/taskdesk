@@ -11,6 +11,7 @@ import { activity } from './activity.ts';
 import { noteToolCall } from './toolcalls.ts';
 import { getPlace, isMacPlace, isRemote, listPlaces } from './places.ts';
 import { fileTarget, previewUrlFor } from './preview.ts';
+import { createShare, deleteShare, shareDeepLink, sharePath } from './meshshare.ts';
 import { getProvider } from './providers.ts';
 import type http from 'node:http';
 import { Readable } from 'node:stream';
@@ -24,7 +25,7 @@ import { asPerson, getSettings, userName } from './settings.ts';
 import { timeLabel } from './cronzone.ts';
 import { isServer, sudoBlocked } from './mode.ts';
 import { Router } from './routes/router.ts';
-import { type AskEv, answerFirst, commandNotShown, replacedUnseen, sudoCardError } from './asks.ts';
+import { type AskEv, answerFirst, commandNotShown, leftOutOfCard, leftOutText, replacedUnseen, sudoCardError } from './asks.ts';
 import { type ChatEvent, type Command, type Link, type NextStep, type Option, type Task, type Todo, addEvent, addPreview, broadcast, getEvents, getTask, listTasks, patchEvent, updateTask } from './store.ts';
 import { isEmoji, reactTarget, toggleReaction } from '../web/reactions.ts';
 import { approvedOption, parseApproval, renewOption } from './approval.ts';
@@ -51,9 +52,12 @@ import { cardFill, cardList, loginFill, loginChange, loginList, loginWaited, end
 import { getSms, onSmsChange } from './smscode.ts';
 import { smsCode, smsWaited } from './smsflow.ts';
 import { openPrs, prRefs } from './prcheck.ts';
+import { activeNonBotJobs, askScheduleReminder, jobSetKey, notDoneWhileScheduled } from './straycron.ts';
 
 /** Open PRs report_done already turned back once, per task (in memory; a restart only asks once more). */
 const prRefused = new Map<string, Set<string>>();
+/** Active non-Bot schedule sets report_done already turned back once, per task (prevents looping when intentional). */
+const scheduleRefused = new Map<string, string>();
 import { memoryChanged, memoryMode, memoryOp, whoOf } from './memory.ts';
 import { notDoneWhilePrOpen } from './prompts.ts';
 
@@ -61,6 +65,8 @@ import { notDoneWhilePrOpen } from './prompts.ts';
 
 /** ask_user cards refused by `commandNotShown`, by task: the question, so the same card goes up on the next try. */
 const refusedNoCommand = new Map<string, string>();
+/** ask_user cards refused by `leftOutOfCard`, by task: the question, so the same card goes up on the next try. */
+const refusedLeftOut = new Map<string, string>();
 
 export type ToolOutcome = { ask: AskEv | null; done: Extract<ChatEvent, { kind: 'done' }> | null };
 
@@ -92,7 +98,7 @@ export const resolveSelfPath = (apiPath: string, taskId: string) =>
 export { isOneDateCron } from './addjob.ts';
 
 /** How an agent writes the time of a "remind" step or option (remindAtOf in web/when.ts). */
-const AT_HELP = `Relative to the click ("+2h", "+30m", "+3d", "+1w"), an ISO 8601 time with offset ("2026-11-24T09:00:00+01:00"), or words such as "tomorrow 9:00", "mon 9am", "fri 14:00", which mean that wall-clock time where the person is (their app's time zone; the server's, ${Intl.DateTimeFormat().resolvedOptions().timeZone}, only when the app sends none).`;
+const AT_HELP = `Relative to the click ("+2h", "+30m"; whole days and weeks, "+3d", "+1w", land at 9:00 that day), an ISO 8601 time with offset ("2026-11-24T09:00:00+01:00"), or words such as "tomorrow 9:00", "mon 9am", "fri 14:00", which mean that wall-clock time where the person is (their app's time zone; the server's, ${Intl.DateTimeFormat().resolvedOptions().timeZone}, only when the app sends none).`;
 const mediaSchema = z
   .array(z.string())
   .optional()
@@ -134,6 +140,7 @@ async function api(): Promise<Router> {
   // so the `api` tool reaches each button of the app. apiroutes.test.ts checks the two lists.
   const mods = await Promise.all([
     import('./routes/publish.ts'), // before tasks.ts, which reads every POST body under /api/tasks/:id
+    import('./routes/devservers.ts'), // before tasks.ts too
     import('./routes/tasks.ts'),
     import('./routes/system.ts'),
     import('./routes/media.ts'),
@@ -151,7 +158,9 @@ async function api(): Promise<Router> {
     import('./routes/passwords.ts'),
     import('./routes/todos.ts'),
     import('./routes/sounds.ts'),
+    import('./routes/inboxsend.ts'), // before inbox.ts, which answers every other /api/inbox/… path
     import('./routes/inbox.ts'),
+    import('./routes/snippets.ts'),
     import('./routes/issues.ts'),
     import('./routes/whatsapp.ts'),
     import('./routes/channels.ts'),
@@ -272,8 +281,8 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
       'ask_user',
       `Stop and ask ${n} for something only they can give (a decision, an approval on their device, 2FA, a payment, an action, a key or login you cannot get yourself). Before you ask for a key, token or value, check saved logins (login_list: sign in with login_fill and make it), the key store (\`taskdesk secret list --all\`), connectors, memory and files. Shows a card in the Taskdesk app; it replaces your earlier open card${computer ? `, except one whose command waits for ${n}'s ${cw} (that one stays and runs when the ${cw} is back)` : ''}. End your turn right after this call.`,
       {
-        question: z.string().describe('The question, short, standing on its own. Markdown allowed. Text to copy (a code, ID, key name): its own line or list item as `inline code`, never only inside a sentence (a Copy button shows next to it).'),
-        context: z.string().optional().describe(`The summary ${n} reads first, standing on its own without the chat: what you did and found that matters here, the answer to each open question of theirs, and what is still open. Short paragraphs or a short list. Markdown allowed. A command ${n} must run goes into \`commands\`, not only here. Text to copy (a code, ID, key name): its own line as \`inline code\`, never only inside a sentence (a Copy button shows next to it). When ${n} must act (open a link, enter or check a code, click on a page): each step here, with the link (a normal clickable link) and the code (a copy line) on their own lines, never only in the chat.`),
+        question: z.string().describe('The question, short, standing on its own. Markdown allowed.'),
+        context: z.string().optional().describe(`The summary ${n} reads first, standing on its own without the chat: what you did and found that matters here, the answer to each open question of theirs, and what is still open. Short paragraphs or a short list. Markdown allowed. A command ${n} must run goes into \`commands\`, not only here. When ${n} must act (open a link, enter or check a code, click on a page): each step here, with the link (a normal clickable link) and the code (a copy line) on their own lines, never only in the chat.`),
         options: z
           .array(
             z.object({
@@ -310,6 +319,18 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
           .object({ placeholder: z.string().optional().describe('Hint in the empty field, e.g. "Paste the API error here"') })
           .optional()
           .describe(`Ask for a written answer: the card shows a text field as its main action (options, if any, show below it as suggestions). Use it for open questions: paste something, a name, a value, an explanation, or when you have no good options to offer. A card without options and commands always gets the field.`),
+        fields: z
+          .array(
+            z.object({
+              label: z.string().describe('What to fill in, short, e.g. "VAT ID" or "Code from the SMS"'),
+              placeholder: z.string().optional().describe('Hint in the empty field, e.g. "DE123456789"'),
+              value: z.string().optional().describe('A value you suggest; the person can change it'),
+              kind: z.enum(['text', 'long', 'code']).optional().describe('"text" (default) one line, "long" several lines, "code" a short code from a device (SMS, 2FA, a pairing code): large, sends on Enter'),
+            }),
+          )
+          .max(8)
+          .optional()
+          .describe(`Values only ${n} has, asked as a small form in the card (one Send for all); you get one message with "label: value" per line. Never for passwords or keys: those go through a \`secret\` command.`),
         links: z.array(linkSchema).optional().describe(`Pages ${n} needs: localhost/staging/production, PR, docs, dashboards. ${PREVIEW_LINKS(n)}`),
         commands: z
           .array(
@@ -364,6 +385,12 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
           refusedNoCommand.set(taskId, args.question);
           return text(hidden, true);
         }
+        // The card leaves out a link or code the chat text above it names: once per question (the agent may resend it).
+        const missing = leftOutOfCard(getEvents(taskId), args as Parameters<typeof leftOutOfCard>[1]);
+        if (missing.length && refusedLeftOut.get(taskId) !== args.question) {
+          refusedLeftOut.set(taskId, args.question);
+          return text(leftOutText(missing, n), true);
+        }
         const media = await cardMedia(taskId, args.media ?? []);
         if (typeof media === 'string') return text(`${media} Call ask_user again.`, true);
         // The same question again while its card is still open and unanswered (a model that ignores "End your turn now"
@@ -390,6 +417,7 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
           ...(args.more?.length && args.options?.length ? { more: args.more.map((q) => ({ question: q.question, options: q.options as Option[], ...(q.multi ? { multi: true } : {}) })) } : {}),
           ...(args.offer && args.options?.length ? { offer: true } : {}),
           ...(args.input ? { input: { ...(args.input.placeholder ? { placeholder: args.input.placeholder } : {}) } } : {}),
+          ...(args.fields?.length ? { fields: args.fields.map((f) => ({ label: f.label, ...(f.placeholder ? { placeholder: f.placeholder } : {}), ...(f.value ? { value: f.value } : {}), ...(f.kind && f.kind !== 'text' ? { kind: f.kind } : {}) })) } : {}),
           links: (args.links ?? []) as Link[],
           commands: ((args.commands ?? []) as (Command & { where?: string })[]).map(({ where, ...c }) => (where === 'mac' ? { ...c, where: 'mac' as const } : c)),
           media,
@@ -430,7 +458,9 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
             ? ` The card says the request expired after ${new Date(approval.expires).toISOString()}; when ${n} then picks "New request", make a new one and put the card up again.`
             : ` The card does not know when the site's request ends: if the site says (e.g. "valid for 1 hour"), call ask_user again with approval.expires or approval.minutes. If ${n} picks "New request", make a new request and put the card up again.`
           : '';
-        return text(`Shown to ${n}. End your turn now. Their answer comes as the next message.${watch}${life}${replaced}`);
+        const curTask = getTask(taskId);
+        const schedNote = !curTask?.freshRun ? askScheduleReminder(activeNonBotJobs(curTask)) : '';
+        return text(`Shown to ${n}. End your turn now. Their answer comes as the next message.${watch}${life}${replaced}${schedNote}`);
       },
     ),
     closeQuestionTool(taskId, n, outcome),
@@ -440,7 +470,7 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
       'report_done',
       `Report that the task is finished and verified ("Done means finished" in your Taskdesk instructions; its card has Archive on it). End your turn right after this call. When new problems, follow-ups or obvious next steps came up, list them in next_steps: ${n} then acts on them with one click instead of only archiving. Anything left that only ${n} can do goes into open_todos (not only into the summary): they stay on ${n}'s to-do list, also after the task is archived. In a workflow task (one with a schedule) a report without next_steps and open_todos goes straight back to Workflows and does not show under Needs you: give it next steps or to-dos only when ${n} really has something to decide or do.`,
       {
-        summary: z.string().describe('The summary the person reads first, standing on its own without the chat: what is now true, what you verified and how, the answer to each open question of theirs, what is not done. Markdown. Text to copy (a code, ID, key name): its own line as `inline code`, never only inside a sentence (a Copy button shows next to it).'),
+        summary: z.string().describe('The summary the person reads first, standing on its own without the chat: what is now true, what you verified and how, the answer to each open question of theirs, what is not done. Markdown.'),
         links: z.array(linkSchema).optional().describe(`PR, pages, deploys to look at. ${PREVIEW_LINKS(n)}`),
         media: mediaSchema,
         next_steps: z
@@ -457,7 +487,7 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
               kind: z
                 .enum(['here', 'new', 'remind'])
                 .describe(
-                  `"here": you do it in this session (it continues with \`reply\`). "new": archive this task and start a new task in the same folder with \`prompt\` (for a separate topic); when ${n} keeps follow-ups in the same task (their setting), it becomes a "here" step with \`prompt\` as its message. "remind": the task waits on someone outside (a support ticket, a review, a reply): the click hides it until \`at\`, then it comes back to ${n}, or you go on with \`reply\` (e.g. "Check the Telnyx ticket again").`,
+                  `"here": you do it in this session (it continues with \`reply\`). "new": archive this task and start a new task in the same folder with \`prompt\` (for a separate topic); when ${n} keeps follow-ups in the same task (their setting), it becomes a "here" step with \`prompt\` as its message. "remind": something you (the agent) can do or check once the time is right (follow up on a ticket, re-check a build, wait for a reply): the click hides the task until \`at\` and wakes you up with \`reply\` (e.g. "Check the Telnyx ticket again"), or brings it back to ${n} if \`reply\` is omitted. Never use "remind" for something only ${n} can do — put that in \`open_todos\` with a \`due\` date.`,
                 ),
               reply: z.string().optional().describe('kind "here": the message you get when clicked; default: the label. kind "remind": the message you get when the reminder is due; leave it out to only bring the task back'),
               prompt: z.string().optional().describe('kind "new": the full prompt of the new task. It must stand on its own: background, files, links, what done means.'),
@@ -475,14 +505,14 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
               z.object({
                 text: z.string().describe('The to-do, one short line'),
                 group: z.string().optional().describe(`The name of one of ${n}'s to-do groups that fits (${todoGroupsHelp(task0)})`),
-                due: z.string().optional().describe('When it is due, local time: "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM" (a deadline only, no made-up dates)'),
+                due: z.string().optional().describe('When to act on it, local time: today ("YYYY-MM-DD") if actionable right now, or the future date/time ("YYYY-MM-DD" or "YYYY-MM-DDTHH:MM") if only doable later (e.g. a form opens next Monday, a call next week)'),
               }),
             ]),
           )
           .max(10)
           .optional()
           .describe(
-            `Everything left that only ${n} can do (a form in their account, a key, a decision, a check on a device), one short line each. They show as a checklist on the card and stay on ${n}'s to-do list (across tasks) until ticked, also after Archive. Never list what you can do yourself. Give each the \`group\` that fits it (${todoGroupsHelp(task0)}); leave it out only when none fits.`,
+            `Everything left that only ${n} can do — whether now or in the future (a form in their account, a key, a decision, a check on a device, a call next week), one short line each. Set \`due\` to today ("YYYY-MM-DD") if actionable right now, or to the future date/time ("YYYY-MM-DD" or "YYYY-MM-DDTHH:MM") if only doable later. They show as a checklist on the card and stay on ${n}'s to-do list (across tasks) until ticked, also after Archive. Never list what you can do yourself (use a "remind" next step if you should check or act on it later). Give each the \`group\` that fits it (${todoGroupsHelp(task0)}); leave it out only when none fits.`,
           ),
       },
       async (args) => {
@@ -527,6 +557,17 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
             for (const p of fresh) seen.add(p.url);
             prRefused.set(taskId, seen);
             return text(notDoneWhilePrOpen(n, fresh.map((p) => p.url)), true);
+          }
+        }
+        // One-off (non-Bot) tasks that still have active recurring jobs: turn back report_done once so the agent
+        // unschedules finished monitors instead of leaving them running forever after Archive.
+        const doneTask = getTask(taskId);
+        const activeJobs = !doneTask?.freshRun ? activeNonBotJobs(doneTask) : [];
+        if (activeJobs.length) {
+          const key = jobSetKey(activeJobs);
+          if (scheduleRefused.get(taskId) !== key) {
+            scheduleRefused.set(taskId, key);
+            return text(notDoneWhileScheduled(n, activeJobs), true);
           }
         }
         const media = await cardMedia(taskId, args.media ?? []);
@@ -590,20 +631,29 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
           if (match.error !== undefined) return text(match.error, true);
           if (!match.job) return text(`No job with the cron "${cron}". Jobs: ${jobs.map((j) => j.cron).join('; ')}`, true);
           if (jobs.length > 1) {
+            scheduleRefused.delete(taskId);
             updateTask(taskId, { workflow: { jobs: jobs.filter((j) => j !== match.job) } });
             activity(taskId, 'unschedule', `Job ${cron} ended`);
             return text(`The job ${cron} is ended. The other jobs go on.`);
           }
         }
+        scheduleRefused.delete(taskId);
         updateTask(taskId, { workflow: null });
         activity(taskId, 'unschedule', 'Workflow ended');
         return text('Workflow stopped. No more scheduled runs.');
       },
     ),
-    def('run_input', `In a fresh scheduled run: this run's input (the gate's output, cards still open for ${n}). Call it first in every scheduled run.`, {}, async () => {
+    def('run_input', `In a fresh scheduled run: this run's input (the gate's output, cards still open for ${n}). Call it exactly once, as the first tool call of the run; never again in that run.`, {}, async () => {
       const t = getTask(taskId);
       const fr = t?.freshRun;
       if (!fr) return text('No scheduled run in progress.');
+      if (fr.inputRead) {
+        return text(
+          '`run_input` was already read for this scheduled run. It is only the first step, never the next action or a completion report. Continue with the tool for the actual task: `api` for a Taskdesk API call, `report_done` with a summary when finished, or `ask_user` when the person must decide. Do not call `run_input` again in this run.',
+          true,
+        );
+      }
+      updateTask(taskId, { freshRun: { ...fr, inputRead: true } });
       const input = fr.input?.trim() || 'Nothing: no gate output and no open cards for this run.';
       // A Bot starts each wake-up from its work list (worklist.ts), read live.
       return text(t?.bot ? `${input}\n\n${workText(t.work)}` : input);
@@ -792,7 +842,10 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         // Kept on the task (also the person's own other tasks), so a closed preview opens again from the details panel.
         const target = getTask(args.taskId ?? taskId);
         const file = args.action === 'open_artifact' ? fileTarget(args.url, args.path) : undefined;
+        // The file's absolute path, kept with the preview: a tap on that path in the phone's chat opens it (#1413).
+        let filePath: string | undefined;
         if (file) {
+          filePath = sourcePath(file, getTask(taskId)?.cwd);
           // A file of the agent's: Taskdesk serves it (preview.ts), at an address of its own origin.
           try {
             args.url = await filePreviewUrl(taskId, file);
@@ -803,12 +856,43 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
         }
         // Taskdesk's own Settings (`#/settings/<section>`) opens beside the chat: no preview to keep, no page card.
         const ownSettings = args.action === 'open_artifact' && !!args.url?.startsWith('#/settings');
-        if (args.action === 'open_artifact' && args.url && !ownSettings && target && (!multi || target.owner === owner)) updateTask(target.id, { previews: addPreview(target.previews, args.url, args.label ?? '') });
+        if (args.action === 'open_artifact' && args.url && !ownSettings && target && (!multi || target.owner === owner)) updateTask(target.id, { previews: addPreview(target.previews, args.url, args.label ?? '', Date.now(), filePath) });
         // A page card in the chat (C3, like Claude's): which page the agent opened and where, with Open. Older apps
         // show it as an activity row with the same text.
         if ((args.action === 'open_artifact' || args.action === 'open_browser') && args.url && !ownSettings && target && (!multi || target.owner === owner)) pageRow(target.id, args.url, args.label ?? '', args.action === 'open_browser' ? 'browser' : 'preview');
         broadcast({ type: 'ui', ...args, taskId: args.taskId ?? taskId, from: taskId, ...(multi && owner ? { person: owner } : {}) });
         return text(`Sent to the Taskdesk window. It acts only while ${n} has this task open; otherwise ${n} sees a short notice and nothing moves.`);
+      },
+    ),
+    def(
+      'share_port',
+      `Publish a local TCP port running on this server (e.g. a dev server on 5173 or a dashboard) as a network-only share link (/s/<id>/ and taskdesk://share/<id>) that only devices on this server's network can open. Scoped to ${n} by default, or also to named people on this server (\`people\`). Use \`action: "stop"\` with \`id\` when done.`,
+      {
+        action: z.enum(['share', 'stop']).optional().describe('"share" (default) publishes a port; "stop" ends an existing share link by id'),
+        port: z.number().int().min(1024).max(65535).optional().describe('Local port on 127.0.0.1 to publish (required for action "share")'),
+        label: z.string().optional().describe('Short label shown in Settings › Places › Taskdesk network'),
+        people: z.array(z.string()).optional().describe('Additional person ids on this server who may open the link (empty = owner only)'),
+        id: z.string().optional().describe('Share link id (required for action "stop")'),
+      },
+      async (args) => {
+        const t = getTask(taskId);
+        const owner = t?.owner ?? '';
+        const multi = isMultiplayer();
+        if (args.action === 'stop') {
+          if (!args.id) return text('Pass id to stop a share link.', true);
+          const out = deleteShare(args.id, owner, multi, false);
+          if (out === 'not_found') return text('No such share link.', true);
+          if (out === 'forbidden') return text('Only the owner can stop this share link.', true);
+          return text(`Stopped share link ${args.id}.`);
+        }
+        if (!args.port) return text('Pass port (1024–65535) to share.', true);
+        try {
+          const blocked = [Number(process.env.TASKDESK_PORT || 5270), Number(process.env.TASKDESK_MOBILE_PORT || 5272)].filter((p) => Number.isInteger(p) && p > 0);
+          const share = createShare({ port: args.port, label: args.label, owner, people: args.people, task: taskId, blockedPorts: blocked, multi });
+          return text(`Shared port ${share.port} (${share.label}) on the network: ${sharePath(share.id)} (${shareDeepLink(share.id)}). Scope: ${share.people.length ? `${owner || 'owner'} + ${share.people.join(', ')}` : 'owner only'}. Stop with share_port action "stop" id "${share.id}".`);
+        } catch (e) {
+          return text((e as Error).message, true);
+        }
       },
     ),
     ...vaultTools(taskId, n),
@@ -846,6 +930,18 @@ function taskdeskToolDefs(taskId: string, outcome: () => ToolOutcome): ToolDef[]
 }
 
 /** The chat's page row for a page the agent opened; the same page again right after it adds nothing. */
+/** An open_artifact file as an absolute path: `file://` taken off (and decoded), a relative path from the task's folder. */
+export function sourcePath(file: string, cwd?: string): string {
+  let p = file;
+  if (p.startsWith('file://')) {
+    p = p.slice('file://'.length).replace(/^localhost(?=\/)/, '');
+    try {
+      p = decodeURIComponent(p);
+    } catch {}
+  }
+  return path.isAbsolute(p) || !cwd ? p : path.resolve(cwd, p);
+}
+
 export function pageRow(taskId: string, url: string, label: string, where: 'preview' | 'browser') {
   let host = url;
   try {
@@ -1488,5 +1584,5 @@ export async function filePreviewUrl(taskId: string, file: string): Promise<stri
   }
   const owner = t.owner ? getPerson(t.owner) : undefined;
   const homes = [os.homedir(), ...(owner ? [personHome(owner)] : [])];
-  return previewUrlFor({ id: t.id, owner: t.owner, cwd: t.cwd }, local, homes);
+  return previewUrlFor({ id: t.id, owner: t.owner, cwd: t.cwd, home: owner ? personHome(owner) : os.homedir() }, local, homes);
 }

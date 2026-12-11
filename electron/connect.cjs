@@ -156,7 +156,12 @@ function offlinePage(state) {
   [hidden] { display:none !important }
   html,body { height:100%; margin:0 }
   body { font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",sans-serif; background:var(--bg); color:var(--ink);
-    display:grid; place-items:center; -webkit-app-region:drag; user-select:none }
+    display:grid; place-items:center; user-select:none }
+  /* The window moves by its top strip only, never by the whole page (#1438): Electron keeps a page's drag region after
+     the window navigates on until the next page reports its own, and on the Mac (hidden title bar) a click into a drag
+     region moves the window instead of reaching the page. The whole start page as one drag region left the app's first
+     clicks dead while its page already showed. */
+  .drag { position:fixed; inset:0 0 auto 0; height:44px; -webkit-app-region:drag }
   /* Drawn in the first frame: the window shows on that frame (ready-to-show), so a card that faded in from opacity 0
      left an empty window whenever the next frames came late (#1284). It only settles into place. */
   .card { width:min(420px,86vw); text-align:center; animation:in .35s ease-out }
@@ -194,6 +199,7 @@ function offlinePage(state) {
   body[data-kind=connecting] button, body[data-kind=connecting] .host, body[data-kind=connecting] details { visibility:hidden }
   @media (prefers-reduced-motion: reduce) { .ring, .spin { animation:none !important } }
 </style></head><body>
+<div class="drag"></div>
 <div class="card" role="status" aria-live="polite">
   <div class="orb" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="dot"></div></div>
   <h1 id="t"></h1><p id="b"></p>

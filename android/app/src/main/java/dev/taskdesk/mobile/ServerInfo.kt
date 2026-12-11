@@ -59,10 +59,20 @@ object ServerInfo {
         return if (c.isEmpty()) version else "$version · $c"
     }
 
+    /** Canonical channel id (`stable` | `beta` | `edge`); `trunk` is edge's old name. */
+    fun channelId(c: String?): String = when (c) {
+        "beta" -> "beta"
+        "edge", "trunk" -> "edge"
+        else -> "stable"
+    }
+
+    /** Whether the signed-in person can switch this server's update channel from the app. */
+    fun canSwitchChannel(u: ServerUpdate?): Boolean = u?.admin == true && u.installed
+
     /** The channel's name, as the web's channelName (web/care.ts); `trunk` is edge's old name. */
-    fun channelName(c: String?): String = when (c) {
+    fun channelName(c: String?): String = when (channelId(c)) {
         "beta" -> "Beta"
-        "edge", "trunk" -> "Edge"
+        "edge" -> "Edge"
         else -> "Stable"
     }
 

@@ -29,16 +29,106 @@ struct TaskPreview: Codable, Equatable, Hashable {
     var url: String
     var label: String
     var at: Double
+    /// A file preview's file or folder on the server (server/tools.ts `sourcePath`); older servers leave it out.
+    var path: String?
 
-    init(url: String, label: String, at: Double) { self.url = url; self.label = label; self.at = at }
-    private enum CodingKeys: String, CodingKey { case url, label, at }
+    init(url: String, label: String, at: Double, path: String? = nil) { self.url = url; self.label = label; self.at = at; self.path = path }
+    private enum CodingKeys: String, CodingKey { case url, label, at, path }
     /// Lenient: a row without a label or time still reads (a bad row must never fail the whole task list).
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         url = try c.decode(String.self, forKey: .url)
         label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
         at = (try? c.decodeIfPresent(Double.self, forKey: .at)) ?? 0
+        path = try? c.decodeIfPresent(String.self, forKey: .path)
     }
+}
+
+/// Which of a task's pages the person has not opened yet on this phone (#1413): the agent's newest page, until it is
+/// opened (from the chat's "Open preview" row, the Preview button, a link or beside the chat). Kept on this device per
+/// task as the time of the newest page opened; pages from before this app version count as seen (`since`), so old
+/// tasks do not all light up at once. Pure parts tested in PreviewSeenTests.
+enum PreviewSeen {
+    /// The newest page when it is newer than the one opened last (and than `since`), else nil.
+    static func unseen(_ previews: [TaskPreview], seen: Double?, since: Double) -> TaskPreview? {
+        guard let p = previews.first, p.at > max(seen ?? 0, since) else { return nil }
+        return p
+    }
+
+    private static let sinceKey = "previewSeenSince"
+    private static func key(_ task: String) -> String { "previewSeen." + task }
+
+    /// When this phone first tracked previews (set once).
+    static var since: Double {
+        let d = UserDefaults.standard
+        // `double`: also a launch argument (`-previewSeenSince 0`, the screenshots: every demo page is new).
+        if d.object(forKey: sinceKey) != nil { return d.double(forKey: sinceKey) }
+        let now = Date().timeIntervalSince1970 * 1000
+        d.set(now, forKey: sinceKey)
+        return now
+    }
+
+    static func seen(_ task: String) -> Double? {
+        let d = UserDefaults.standard
+        return d.object(forKey: key(task)) == nil ? nil : d.double(forKey: key(task))
+    }
+
+    /// A page of the task was opened: its time counts as seen (never back to an older one).
+    static func mark(_ task: String, at: Double) {
+        guard at > (seen(task) ?? 0) else { return }
+        UserDefaults.standard.set(at, forKey: key(task))
+    }
+}
+
+/// A link tapped in the chat or on a card (#1413). A path on the server (`/home/…/index.html`, `file://…`, `~/…`) does
+/// not open on the phone: when it is one of the task's previews (same path, the folder's index.html, else the same
+/// file name) that preview opens, else a short note says so. Anything else goes the usual way. Tested in PreviewSeenTests.
+enum PreviewTap: Equatable {
+    case open(TaskPreview)
+    case serverFile
+    case other
+
+    static let note = "This file is on the server; ask the agent to open it in the preview."
+
+    static func of(_ raw: String, previews: [TaskPreview]) -> PreviewTap {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A link to one of the task's own pages (`/preview/<token>/…`).
+        if s.hasPrefix("/preview/") { return previews.first { $0.url == s }.map { .open($0) } ?? .other }
+        guard let path = serverPath(s) else { return .other }
+        return match(path, previews).map { .open($0) } ?? .serverFile
+    }
+
+    /// The path a link names on the server, or nil for anything else (a web page, mailto:, a relative link).
+    static func serverPath(_ s: String) -> String? {
+        var p: String
+        if s.lowercased().hasPrefix("file://") {
+            p = String(s.dropFirst("file://".count))
+            if p.lowercased().hasPrefix("localhost/") { p = String(p.dropFirst("localhost".count)) }
+        } else if s.hasPrefix("~/") || (s.hasPrefix("/") && !s.hasPrefix("//")) {
+            p = s
+        } else { return nil }
+        p = p.removingPercentEncoding ?? p
+        return p.count > 1 ? p : nil
+    }
+
+    /// The task's page for a server path: the same file, a folder's index.html, else the same file name (newest first).
+    static func match(_ path: String, _ previews: [TaskPreview]) -> TaskPreview? {
+        func trim(_ s: String) -> String { s.count > 1 && s.hasSuffix("/") ? String(s.dropLast()) : s }
+        let want = trim(path)
+        // `~/x` from the agent: the same file as `/home/<user>/x` on the server.
+        func same(_ a: String, _ b: String) -> Bool { a == b || (b.hasPrefix("~/") && a.hasSuffix(String(b.dropFirst(1)))) }
+        if let p = previews.first(where: { $0.path.map { same(trim($0), want) } ?? false }) { return p }
+        if let p = previews.first(where: { $0.path.map { same(trim($0) + "/index.html", want) } ?? false }) { return p }
+        let name = base(want)
+        guard !name.isEmpty else { return nil }
+        return previews.first { p in
+            if let f = p.path, base(trim(f)) == name { return true }
+            if p.url.hasPrefix("/preview/"), base(trim(p.url)).removingPercentEncoding == name { return true }
+            return p.label.trimmingCharacters(in: .whitespaces) == name
+        }
+    }
+
+    private static func base(_ s: String) -> String { s.split(separator: "/").last.map(String.init) ?? "" }
 }
 
 enum PreviewLink: Equatable {
@@ -129,6 +219,8 @@ enum PreviewLink: Equatable {
 struct PreviewsSheet: View {
     let previews: [TaskPreview]
     let api: API?
+    /// The page to show at once (its url; the list stays one step back); nil: the only page, or the list.
+    var start: String? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var path: [TaskPreview] = []
 
@@ -151,6 +243,7 @@ struct PreviewsSheet: View {
             .navigationDestination(for: TaskPreview.self) { p in PreviewPage(preview: p, api: api, close: { dismiss() }) }
         }
         .onAppear {
+            if previews.count > 1, let start, let p = previews.first(where: { $0.url == start }) { path = [p] }
             #if DEBUG
             // Screenshots: `-demoPreviewPage <n>` opens the n-th page of the list at once.
             if previews.count > 1, let n = Int(UserDefaults.standard.string(forKey: "demoPreviewPage") ?? ""), previews.indices.contains(n) { path = [previews[n]] }
@@ -207,34 +300,68 @@ struct PreviewPane: View {
     }
 }
 
-/// Over the chat (one page on screen): the agent just opened a page in the preview. Open shows it full screen.
-struct PreviewBanner: View {
+/// Pinned at the bottom of the chat, right above the cards and the reply box, while the agent's newest page has not
+/// been opened on this phone (#1413): it stays until it is opened, also when the person comes to the chat later (a
+/// notification, the list, after the background). Open preview shows it full screen (beside the chat on two pages).
+struct PreviewPending: View {
     let preview: TaskPreview
     var open: () -> Void
-    var dismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "macwindow").foregroundStyle(Palette.info)
             VStack(alignment: .leading, spacing: 1) {
-                Text(tr("Opened in the preview")).font(.caption).foregroundStyle(Palette.inkMuted)
+                Text(tr("New in the preview")).font(.caption).foregroundStyle(Palette.inkMuted)
                 Text(PreviewLink.name(url: preview.url, label: preview.label)).font(.subheadline.weight(.semibold))
                     .foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 6)
-            Button(tr("Open"), action: open)
+            Button(tr("Open preview"), action: open)
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Palette.onInk)
                 .padding(.horizontal, 14).frame(height: 32)
                 .background(Palette.ink, in: Capsule())
-                .keyboardShortcut("v", modifiers: [.command, .shift])
-            Button(action: dismiss) { Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Palette.inkMuted) }
-                .accessibilityLabel(tr("Not now"))
         }
-        .padding(.leading, 12).padding(.trailing, 12).padding(.vertical, 8)
+        .padding(.leading, 12).padding(.trailing, 10).padding(.vertical, 8)
         .background(Palette.infoSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.line))
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: tr("Open preview"), open)
+    }
+}
+
+/// The chat's Preview button, in the topic line under the top bar: always in sight (the system's bar folds its
+/// buttons into ⋯ where it has no room, the Duo's side strip). A dot while the agent's newest page waits (#1413).
+struct PreviewButton: View {
+    let count: Int
+    let unseen: Bool
+    var open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 5) {
+                Image(systemName: "macwindow").font(.caption.weight(.semibold))
+                Text(count == 1 ? tr("Preview") : tr("Previews ({n})", ["n": count])).font(.caption.weight(.semibold)).lineLimit(1)
+            }
+            .foregroundStyle(unseen ? Palette.info : Palette.inkMuted)
+            .padding(.horizontal, 10).frame(height: 26)
+            .background(unseen ? Palette.infoSoft : Palette.surfaceHover, in: Capsule())
+            .overlay(alignment: .topTrailing) {
+                if unseen {
+                    Circle().fill(Palette.info).frame(width: 8, height: 8)
+                        .overlay(Circle().strokeBorder(Palette.bg, lineWidth: 1.5))
+                        .offset(x: 2, y: -2)
+                        .accessibilityHidden(true)
+                }
+            }
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("v", modifiers: [.command, .shift])
+        .accessibilityLabel(count == 1 ? tr("Preview") : tr("Previews ({n})", ["n": count]))
+        .accessibilityValue(unseen ? tr("New in the preview") : "")
     }
 }
 

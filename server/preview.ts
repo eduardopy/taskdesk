@@ -101,8 +101,10 @@ const MAX_ROOTS = 500;
  * so its pictures, styles and scripts load too; a folder opens its index.html (or a list of its files).
  * Throws with a sentence for the agent when the path cannot be shown.
  */
-export function previewUrlFor(task: { id: string; owner?: string; cwd: string }, file: string, homes: string[] = []): string {
-  const abs = path.resolve(task.cwd || '/', file.replace(/^file:\/\//, ''));
+export function previewUrlFor(task: { id: string; owner?: string; cwd: string; home?: string }, file: string, homes: string[] = []): string {
+  // `~/…` is the task owner's home, as in a shell (not a folder named `~` in the task's folder).
+  const local = file.replace(/^file:\/\//, '');
+  const abs = path.resolve(task.cwd || '/', task.home ? local.replace(/^~(?=\/|$)/, task.home) : local);
   let real: string;
   try {
     real = fs.realpathSync(abs);
