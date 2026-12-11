@@ -403,19 +403,25 @@ function writeFailed(e: unknown) {
 /** Why the last write failed, while it still fails (disk.ts shows it). */
 export const writeProblem = () => lastWriteError || null;
 
-/** Writes what is still unsaved; true when everything is on disk. `withTasks: false`: only the event lines (an event
- *  append), tasks.json waits for save()'s timer, so a busy turn does not rewrite the whole task list per event. */
-function flush(withTasks = true): boolean {
+function writeEventLines(taskId: string, lines: string) {
   try {
-    for (const [taskId, lines] of unwritten) {
-      // A failed append may have left half a line: start on a new line, the loader skips the broken one.
-      const text = broken.has(taskId) ? `\n${lines}` : lines;
-      broken.add(taskId);
-      fs.appendFileSync(eventsFile(taskId), text);
-      broken.delete(taskId);
-      unwritten.delete(taskId);
-    }
-    if (tasksDirty && withTasks) {
+    // A failed append may have left half a line: start on a new line, the loader skips the broken one.
+    const text = broken.has(taskId) ? `\n${lines}` : lines;
+    broken.add(taskId);
+    fs.appendFileSync(eventsFile(taskId), text);
+    broken.delete(taskId);
+    unwritten.delete(taskId);
+  } catch (e) {
+    writeFailed(e);
+  }
+}
+
+/** Writes what is still unsaved; true when everything is on disk. */
+function flush(): boolean {
+  for (const [taskId, lines] of unwritten) writeEventLines(taskId, lines);
+  if (unwritten.size) return false; // Keep the task snapshot behind its events.
+  try {
+    if (tasksDirty) {
       const started = performance.now();
       const disk = taskFile.build(tasks);
       const built = performance.now();
@@ -465,11 +471,12 @@ function appendEventLine(taskId: string, line: string) {
     eventsSize.set(taskId, (eventsSize.get(taskId) ?? 0) + line.length);
     loadedSize += line.length;
   }
-  unwritten.set(taskId, (unwritten.get(taskId) ?? '') + line);
-  flush(false);
+  const lines = (unwritten.get(taskId) ?? '') + line;
+  unwritten.set(taskId, lines);
+  writeEventLines(taskId, lines);
 }
 
-/** At most one tasks.json write per this many ms. Events are appended at once (flush(false)), so a crash loses at most
+/** At most one tasks.json write per this many ms. Events are appended at once, so a crash loses at most
  *  this much of the task list's own fields; a normal exit writes at once (the 'exit' hook below). */
 const SAVE_EVERY = Number(process.env.TASKDESK_SAVE_MS ?? 1000);
 let saveTimer: NodeJS.Timeout | null = null;
