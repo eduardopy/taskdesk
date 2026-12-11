@@ -42,6 +42,21 @@ test('the first event after a partial last line survives a reload', () => {
   assert.deepEqual(store.getEvents(t.id), [next]);
 });
 
+test('a disk-full append can be retried without losing either event on reload', (ctx) => {
+  const t = store.createTask({ prompt: 'p', cwd: dir, model: 'm' });
+  const first = store.addEvent(t.id, { kind: 'assistant', text: 'first' });
+  ctx.mock.method(fs, 'appendFileSync', (file: fs.PathOrFileDescriptor, line: string) => {
+    fs.writeFileSync(file, line.slice(0, 6), { flag: 'a' });
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  }, { times: 1 });
+  const second = store.addEvent(t.id, { kind: 'assistant', text: 'second' });
+  assert.equal(store.writeProblem(), 'disk full');
+  assert.equal(store.flushTasks(), true);
+  store.sweepEvents(0);
+  assert.equal(store.eventsLoaded(t.id), false);
+  assert.deepEqual(store.getEvents(t.id), [first, second]);
+});
+
 test('a complete last event without a newline can still be patched', () => {
   const t = store.createTask({ prompt: 'p', cwd: dir, model: 'm' });
   const ask = store.addEvent(t.id, card);
