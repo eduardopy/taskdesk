@@ -104,6 +104,22 @@ test('parts of today use the time that follows them', () => {
   assert.equal(parseWhen('this evening at 25:00', NOW), null);
 });
 
+test('a part of the day and an explicit time: the time wins over the part', () => {
+  // "tomorrow evening at 8pm" and "mon evening at 8" did nothing before (parseWhen returned null).
+  assert.equal(parseWhen('tomorrow evening at 8pm', NOW), d(2026, 11, 21, 20));
+  assert.equal(parseWhen('tomorrow evening at 8', NOW), d(2026, 11, 21, 20));
+  assert.equal(parseWhen('tomorrow evening at 8:30', NOW), d(2026, 11, 21, 20, 30));
+  assert.equal(parseWhen('tomorrow morning at 7', NOW), d(2026, 11, 21, 7));
+  assert.equal(parseWhen('tomorrow afternoon at 3', NOW), d(2026, 11, 21, 15));
+  assert.equal(parseWhen('tomorrow night at 9', NOW), d(2026, 11, 21, 21));
+  assert.equal(parseWhen('mon evening at 8', NOW), d(2026, 11, 23, 20));
+  assert.equal(parseWhen('evening at 8', NOW), d(2026, 11, 20, 20));
+  assert.equal(parseWhen('abend um 8', NOW), d(2026, 11, 20, 20));
+  // A time without a part keeps today's reading: "3" is 03:00, "evening at 3am" stays AM.
+  assert.equal(parseWhen('tomorrow 3', NOW), d(2026, 11, 21, 3));
+  assert.equal(parseWhen('tomorrow evening at 3am', NOW), d(2026, 11, 21, 3));
+});
+
 test('times and dates', () => {
   assert.equal(parseWhen('14:00', NOW), d(2026, 11, 20, 14));
   assert.equal(parseWhen('3pm', NOW), d(2026, 11, 20, 15));
