@@ -125,6 +125,8 @@ test('the picker and reminder cards read the same evening clock on each kind of 
   const cases: [string, number][] = [
     ['this evening at 8', d(2026, 11, 20, 20)],
     ['tonight at 8', d(2026, 11, 20, 20)],
+    ['tonight 8', d(2026, 11, 20, 20)],
+    ['tonight 08', d(2026, 11, 20, 8)],
     ['this afternoon at 3', d(2026, 11, 20, 15)],
     ['evening at 8', d(2026, 11, 20, 20)],
     ['tomorrow evening at 8', d(2026, 11, 21, 20)],
@@ -142,11 +144,25 @@ test('the picker and reminder cards read the same evening clock on each kind of 
   }
   const late = d(2026, 11, 20, 21);
   assert.equal(parseWhen('tonight at 8', late), null);
+  assert.deepEqual(suggestWhen('tonight 8', late), []);
+  assert.deepEqual(suggestWhen('tonight 08', NOW), []);
   assert.equal(parseWhen('evening at 8', late), d(2026, 11, 21, 20));
   for (const phrase of ['this evening at 08:00', 'this evening at 8:60', 'tomorrow evening at 8 oops']) {
     assert.deepEqual(suggestWhen(phrase, NOW), [], phrase);
     assert.equal(remindAtOf(phrase, NOW), null, phrase);
   }
+});
+
+test('a completed day part constrains the clock suggestions while a weekday alone permits AM and PM', () => {
+  const early = d(2026, 11, 20, 7);
+  for (const [input, label, expected] of [
+    ['toni 8', 'Tonight 8', d(2026, 11, 20, 20)],
+    ['tom eve 8', 'Tomorrow evening 8', d(2026, 11, 21, 20)],
+  ] as const) {
+    assert.deepEqual(suggestWhen(input, early), [{ label, at: expected }], input);
+    assert.equal(remindAtOf(label, early), expected, label);
+  }
+  assert.deepEqual(suggestWhen('fri 8', early).map((row) => row.at), [d(2026, 11, 27, 8), d(2026, 11, 27, 20)]);
 });
 
 test('times and dates', () => {

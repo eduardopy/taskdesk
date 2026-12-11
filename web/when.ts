@@ -261,8 +261,18 @@ export function suggestWhen(text: string, nowMs = Date.now(), max = 8): Suggesti
   const m = s.match(/^(.*?) ?(\d{1,2})$/);
   if (m && m[1] && Number(m[2]) <= 12) {
     const words = m[1].split(' ');
-    const days = vocabulary(now).filter((v) => !/ (morning|afternoon|evening)$/.test(v) && matches(words, v));
-    for (const d of days.length ? days : []) timeVariants(d, Number(m[2])).forEach(([l, t]) => add(l, t));
+    for (const name of vocabulary(now).filter((v) => matches(words, v))) {
+      const day = parseDay(name.toLowerCase(), now);
+      if (!day) continue;
+      if (day.rest) {
+        // "toni 8" uses tonight's clock rule. Only complete a part the person started ("tom eve", not "tom").
+        if (words.length < name.split(' ').length) continue;
+        const label = `${name} ${m[2]}`;
+        add(label, parseWhen(label, nowMs));
+      } else {
+        timeVariants(name, Number(m[2])).forEach(([label, time]) => add(label, time));
+      }
+    }
   }
 
   // 3. Phrases that start like the text: "tom" → Tomorrow, Tomorrow morning, …
