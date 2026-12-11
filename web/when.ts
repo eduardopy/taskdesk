@@ -141,6 +141,9 @@ export function parseWhen(text: string, nowMs = Date.now()): number | null {
       if (unit === 'min' || unit === 'h' || unit === 's') return null;
       const t = parseTime(rel[3]);
       if (!t) return null;
+      // That calendar day, as with "tomorrow 9am". Not n × 24 hours on: across a night the clocks change, that can
+      // end on the day after, or still on today. A fraction of a day keeps the elapsed time.
+      if (unit !== 'mo' && Number.isInteger(n)) d = addDays(now, n * (unit === 'w' ? 7 : 1));
       d = at(d, ...t);
     }
     return d.getTime() > nowMs ? d.getTime() : null;
