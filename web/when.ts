@@ -75,7 +75,7 @@ function parseDay(s: string, now: Date): { day: Date; rest: string; time?: [numb
   const take = (n: number) => words.slice(n).join(' ');
   const [w0, w1 = '', w2 = ''] = words;
   if (w0 === 'today' || w0 === 'heute') return { day: now, rest: take(1) };
-  if (w0 === 'this' && PARTS[w1]) return { day: now, rest: w1 };
+  if (w0 === 'this' && PARTS[w1]) return { day: now, rest: take(2), time: PARTS[w1] };
   if (w0 === 'tonight') return { day: now, rest: take(1), time: [18, 0] };
   if (/^(tomorrow|tmrw|tmr|tom|morgen)$/.test(w0)) return { day: addDays(now, 1), rest: take(1) };
   if (w0 === 'übermorgen' || (w0 === 'day' && w1 === 'after' && w2 === 'tomorrow')) return { day: addDays(now, 2), rest: take(w0 === 'day' ? 3 : 1) };

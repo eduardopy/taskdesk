@@ -82,6 +82,7 @@ test('days and parts of the day', () => {
   assert.equal(parseWhen('tomorrow morning', NOW), d(2026, 11, 21));
   assert.equal(parseWhen('tomorrow evening', NOW), d(2026, 11, 21, 18));
   assert.equal(parseWhen('tonight', NOW), d(2026, 11, 20, 18));
+  assert.equal(parseWhen('tonight at 8pm', NOW), d(2026, 11, 20, 20));
   assert.equal(parseWhen('this evening', NOW), d(2026, 11, 20, 18));
   assert.equal(parseWhen('evening', NOW), d(2026, 11, 20, 18));
   assert.equal(parseWhen('morning', NOW), d(2026, 11, 21, 9));
@@ -93,6 +94,14 @@ test('days and parts of the day', () => {
   assert.equal(parseWhen('next month', NOW), d(2026, 12, 1));
   assert.equal(parseWhen('day after tomorrow', NOW), d(2026, 11, 22));
   assert.equal(parseWhen('übermorgen 10', NOW), d(2026, 11, 22, 10));
+});
+
+test('parts of today use the time that follows them', () => {
+  assert.equal(parseWhen('this evening at 8pm', NOW), d(2026, 11, 20, 20));
+  assert.equal(parseWhen('this afternoon at 3:30pm', NOW), d(2026, 11, 20, 15, 30));
+  assert.equal(parseWhen('this morning at 10am', d(2026, 11, 20, 9, 30)), d(2026, 11, 20, 10));
+  assert.equal(parseWhen('this afternoon at 1pm', d(2026, 11, 20, 13, 30)), null);
+  assert.equal(parseWhen('this evening at 25:00', NOW), null);
 });
 
 test('times and dates', () => {
@@ -125,6 +134,8 @@ test('autocomplete: short forms complete, unclear input lists every reading', ()
   assert.deepEqual(labels('next'), ['Next week', 'Next month']);
   assert.deepEqual(labels('next fr'), ['Next Friday']);
   assert.deepEqual(labels('3pm'), ['3 PM']);
+  assert.deepEqual(suggestWhen('this evening at 8pm', NOW), [{ label: 'This evening at 8 PM', at: d(2026, 11, 20, 20) }]);
+  assert.deepEqual(suggestWhen('this evening at 25:00', NOW), []);
   assert.deepEqual(labels('dec 24'), ['Dec 24']);
   assert.deepEqual(labels('banana'), []);
 });
