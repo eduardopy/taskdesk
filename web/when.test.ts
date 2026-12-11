@@ -59,14 +59,19 @@ for (const [name, [eve]] of Object.entries(JSON.parse(process.env.EVES))) {
     // A day count with a time is that calendar day, typed at 23:30 and at 0:30 after midnight.
     withTime: local(w.parseWhen('1 day 9am', late)),
     early: local(w.parseWhen('1 day 9am', t(24, 30))),
+    cardDay: local(w.remindAtOf('+1d', late)),
+    cardDayEarly: local(w.remindAtOf('+1d', t(24, 30))),
+    cardWeek: local(w.remindAtOf('+1w', late)),
+    typedWeek: local(w.suggestWhen('1 week 9am', late)[0].at),
+    fractionalHours: (w.remindAtOf('+1.5d', late) - late) / 3600000,
   };
 }
 console.log(JSON.stringify(out));`;
 
 /** The calendar day after `ymd` ("2027-03-28" → "2027-03-29"). */
-const dayAfter = (ymd: string) => {
+const dayAfter = (ymd: string, days = 1) => {
   const [y, m, day] = ymd.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, day + 1)).toISOString().slice(0, 10);
+  return new Date(Date.UTC(y, m - 1, day + days)).toISOString().slice(0, 10);
 };
 
 test('tomorrow is the next calendar day at that time, also when the clocks change that night', () => {
@@ -80,7 +85,12 @@ test('tomorrow is the next calendar day at that time, also when the clocks chang
         // "9am" after 9: tomorrow 9:00, before 9: today; "tomorrow 9am" and the next day's name at 23:30; the card's
         // Tomorrow 9:00; that night the next day reads "tomorrow", three days on does not; "1 day" stays 24 hours;
         // "1 day 9am" is the next day at 9:00, typed at 0:30 the day after that.
-        { passed: `${next} 09:00`, ahead: `${today} 09:00`, named: [`${next} 09:00`, `${next} 09:00`], card: `${next} 09:00`, tomorrow: [true, false], hours: 24, withTime: `${next} 09:00`, early: `${dayAfter(next)} 09:00` },
+        {
+          passed: `${next} 09:00`, ahead: `${today} 09:00`, named: [`${next} 09:00`, `${next} 09:00`],
+          card: `${next} 09:00`, tomorrow: [true, false], hours: 24, withTime: `${next} 09:00`, early: `${dayAfter(next)} 09:00`,
+          cardDay: `${next} 09:00`, cardDayEarly: `${dayAfter(next)} 09:00`,
+          cardWeek: `${dayAfter(today, 7)} 09:00`, typedWeek: `${dayAfter(today, 7)} 09:00`, fractionalHours: 36,
+        },
         `${tz} ${name}`,
       );
     }

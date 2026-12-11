@@ -299,28 +299,27 @@ function labelFor(s: string, _at: number, now: Date) {
 // ISO 8601 time ("2026-11-24T09:00:00+01:00"), or anything parseWhen reads ("tomorrow 9:00", "mon 9am"). Relative
 // values count from `nowMs` (the click), so a card that waited a day still means "2 hours from now". Shared by the
 // server (resolves the time when the person picks it) and the app (shows it). Null when it is not a future time.
-export function remindAtOf(at: string, nowMs = Date.now()): number | null {
+export function remindAtOf(at: string, nowMs = Date.now(), browserUntil?: number): number | null {
   const s = at.trim();
-  const rel = s.match(/^\+\s*(\d+(?:\.\d+)?)\s*(m|min|h|d|w)$/i);
-  if (rel) {
+  const future = (ms: number) => Number.isFinite(ms) && ms > nowMs ? ms : null;
+  // A browser click has already read this phrase in the person's zone. Older clients use the server's zone.
+  const inClickZone = (phrase: string) =>
+    browserUntil !== undefined && Number.isFinite(browserUntil) ? future(browserUntil) : parseWhen(phrase, nowMs);
+  if (s.startsWith('+')) {
+    const rel = s.match(/^\+\s*(\d+(?:\.\d+)?)\s*(m|min|h|d|w)$/i);
+    if (!rel) return null;
     const n = Number(rel[1]);
     const unit = rel[2].toLowerCase();
-    const ms = unit === 'w' ? 7 * DAY : unit === 'd' ? DAY : unit === 'h' ? HOUR : 60_000;
-    if (!(n > 0)) return null;
-    // Whole days or weeks land at 9:00 that day, not at the clock time of the click (+1w at 17:49 is a week from now
-    // at 9:00); minutes and hours count from the click.
+    if (!Number.isFinite(n) || n <= 0) return null;
+    // A card's "+1d" is the typed "1d 9:00". Let the same parser choose the calendar date for both.
     if ((unit === 'd' || unit === 'w') && Number.isInteger(n)) {
-      const d = new Date(nowMs + n * ms);
-      d.setHours(9, 0, 0, 0);
-      return d.getTime();
+      return inClickZone(`${rel[1]}${unit} 9:00`);
     }
-    return nowMs + Math.round(n * ms);
+    const ms = unit === 'w' ? 7 * DAY : unit === 'd' ? DAY : unit === 'h' ? HOUR : 60_000;
+    return future(nowMs + Math.round(n * ms));
   }
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)) {
-    const t = Date.parse(s);
-    return Number.isFinite(t) && t > nowMs ? t : null;
-  }
-  return parseWhen(s, nowMs);
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) return future(Date.parse(s));
+  return inClickZone(s);
 }
 
 /** Four quick reminder picks (in 1 h, in 3 h, tomorrow 9:00, Monday 9:00), as the remind route accepts them. */

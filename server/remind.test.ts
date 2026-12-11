@@ -41,12 +41,17 @@ test('remindAtOf: relative from the click, ISO, words; never the past', () => {
   assert.equal(remindAtOf('+3d', now), nine(now + 72 * H));
   assert.equal(remindAtOf('+1w', now), nine(now + 168 * H));
   assert.equal(remindAtOf('+1.5d', now), now + 36 * H);
+  assert.equal(remindAtOf('+ 01.00 W', now), new Date(2026, 10, 27, 9).getTime());
+  assert.equal(remindAtOf('+1.5w', now), now + 10.5 * 24 * H);
   assert.equal(remindAtOf('2026-11-24T09:00:00+01:00', now), Date.parse('2026-11-24T09:00:00+01:00'));
   assert.equal(remindAtOf('2020-01-01T09:00:00Z', now), null);
   assert.equal(remindAtOf('tomorrow 9:00', now), new Date(2026, 10, 21, 9).getTime());
   assert.equal(remindAtOf('mon 9am', now), new Date(2026, 10, 23, 9).getTime());
   assert.equal(remindAtOf('soon', now), null);
   assert.equal(remindAtOf('+0h', now), null);
+  for (const value of ['+0d', '+later', '2027-03-28Tbad']) {
+    assert.equal(remindAtOf(value, now, now + H), null, value);
+  }
   const p = cardPresets(now);
   assert.deepEqual(p.map((x) => x.label), ['In 1 h', 'In 3 h', 'Tomorrow 9:00', 'Monday 9:00']);
   assert.equal(p[2].at, new Date(2026, 10, 21, 9).getTime());
@@ -151,7 +156,7 @@ test('resolveRemind: at text and until number', () => {
   assert.ok('error' in resolveRemind(t, { step: 0 }, now));
 });
 
-test("an option in words keeps the time the app read in the person's zone; relative and ISO stay the server's (#949)", async () => {
+test("a card keeps the browser's calendar time and recalculates elapsed durations and fixed instants (#949)", async () => {
   const t = newTask();
   await tools(t.id)('ask_user').handler({
     question: 'Q',
@@ -159,6 +164,8 @@ test("an option in words keeps the time the app read in the person's zone; relat
       { label: 'Tomorrow', kind: 'remind', at: 'tomorrow 9:00', reply: 'Go on' },
       { label: 'Later', kind: 'remind', at: '+2h' },
       { label: 'ISO', kind: 'remind', at: '2099-01-01T09:00:00Z' },
+      { label: 'Next day at nine', kind: 'remind', at: '+1d' },
+      { label: 'In a day and a half', kind: 'remind', at: '+1.5d' },
     ],
   });
   const ask = store.getEvents(t.id).find((e) => e.kind === 'ask')!;
@@ -171,6 +178,12 @@ test("an option in words keeps the time the app read in the person's zone; relat
   // Relative and ISO times mean the same everywhere and count from the click: the app's value does not matter.
   assert.equal((resolveRemind(t, { askId: ask.id, option: 1, until: now + 5 * H }, now) as { until: number }).until, now + 2 * H);
   assert.equal((resolveRemind(t, { askId: ask.id, option: 2, until: now + 5 * H }, now) as { until: number }).until, Date.parse('2099-01-01T09:00:00Z'));
+  // At this click it is still March 27 in California, already March 28 in UTC.
+  const click = Date.parse('2027-03-28T06:30:00Z');
+  const nextNineInLA = Date.parse('2027-03-28T16:00:00Z');
+  assert.deepEqual(resolveRemind(t, { askId: ask.id, option: 3, until: nextNineInLA }, click), { until: nextNineInLA, then: null });
+  assert.deepEqual(resolveRemind(t, { askId: ask.id, option: 4, until: nextNineInLA }, click), { until: click + 36 * H, then: null });
+  assert.ok('error' in resolveRemind(t, { askId: ask.id, option: 3, until: click - 1 }, click));
   // Still never the past.
   assert.ok('error' in resolveRemind(t, { askId: ask.id, option: 0, until: now - H }, now));
 
