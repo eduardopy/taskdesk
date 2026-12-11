@@ -701,8 +701,11 @@ function storedEvents(taskId: string): ChatEvent[] {
   list = [];
   let size = 0;
   let text: string;
+  // A previous process may have stopped mid-line. Separate the next append unless the file ends cleanly.
+  broken.add(taskId);
   try {
     text = readEventsText(taskId);
+    if (!text || text.endsWith('\n')) broken.delete(taskId);
   } catch (e) {
     // Not cached and no index changed: a short-lived error (EMFILE, EIO) must not pass as an empty chat for good,
     // which would close the task's cards and to-dos. The caller gets nothing this time; the next read tries again.
