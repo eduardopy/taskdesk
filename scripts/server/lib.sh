@@ -126,8 +126,8 @@ fw_fix() {
   printf '%s\n' "${fix:-$def}"
 }
 
-# le_problem HOST IP LOG: the message for the person. A limit of Let's Encrypt is named as one; a connection error or
-# too many failed tries say plainly that 443/tcp is blocked from outside; when the log names no clear reason the
+# le_problem HOST IP LOG: the message for the person. A limit of Let's Encrypt is named as one; a connection error
+# points to a blocked port. A failed-authorization limit reports the pause; when the log names no clear reason the
 # blocked port is still the first thing to check (a firewall in front of the server leaves no connection error in
 # Headscale's log, #1198). Every 443/tcp message ends in how to open it at this server's provider (fw_fix).
 le_problem() {
@@ -142,7 +142,7 @@ le_problem() {
       printf '%s\n' "A rate limit of Let's Encrypt stops the certificate for $host. Install again with another name, e.g. TASKDESK_MESH_HOST=$other, or wait${when:+ until $when}." ;;
     failedauth)
       fix="$(fw_fix)"
-      printf '%s\n' "$blocked Let's Encrypt could not reach it for a certificate for $host and paused new tries after 5 failed ones in an hour. $fix Headscale tries again by itself${when:+ after $when}." ;;
+      printf '%s\n' "Let's Encrypt paused certificate requests for $host after 5 failed authorization attempts in an hour. Headscale tries again by itself${when:+ after $when}. If the provider firewall still blocks 443/tcp, check its rules: $fix" ;;
     connection)
       fix="$(fw_fix)"
       printf '%s\n' "$blocked Let's Encrypt could not reach it for a certificate for $host. $fix Headscale tries again by itself." ;;
