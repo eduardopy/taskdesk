@@ -150,10 +150,12 @@ if [ -s "$ETC/claim" ]; then
   fi
   printf '\nYour join code is on the setup page you made the setup token with (the desktop app or taskdesk.dev/setup).\n'
   printf 'Over SSH: sudo taskdesk-join\n'
+  JOIN_REF="join code on your setup page"
 else
   "$HERE/mesh.sh" --join "$OWNER_ID"
+  JOIN_REF="join link above"
 fi
 echo "SSH: $SSH_NOTE"
-echo "The join link above is for a computer: install the desktop app (Mac, Windows, Linux: https://github.com/taskdeskdev/taskdesk/releases/tag/desktop) and paste it there (on a Mac also File › Change Server…). The join also connects that computer as yours."
+echo "The $JOIN_REF is for a computer: install the desktop app (Mac, Windows, Linux: https://github.com/taskdeskdev/taskdesk/releases/tag/desktop) and paste it there (on a Mac also File › Change Server…). The join also connects that computer as yours."
 echo "Your phone: after that, open Settings › Taskdesk network › Add a phone on the computer and scan that code with the phone app."
 echo "The code works once, for 30 minutes. A new one: sudo taskdesk-join"
