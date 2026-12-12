@@ -36,6 +36,24 @@ test('a note round-trips, and Claude Code notes (type at the top or under metada
   assert.equal(slugOf('Größe & Über: Test!'), 'grosse-uber-test')
 })
 
+test('a backslash reads back as it was saved, so saving a note as read never doubles it', () => {
+  const description = String.raw`Commit subjects never end with \n or a period`
+  const project = String.raw`/srv/a\b`
+  const { meta } = parseNote(renderNote({ name: 'a', description, type: 'user', project }, 'B'))
+  assert.deepEqual([meta.description, meta.project], [description, project])
+  // The Memory page opens the note as read and saves it with a new text; the project stays from the file.
+  const { store } = fresh()
+  store.save({ type: 'user', name: 'commit-style', description, body: 'One line.', project })
+  for (const i of [1, 2]) {
+    const n = store.get('commit-style')
+    assert.deepEqual([n.description, n.project], [description, project])
+    store.save({ name: n.name, type: n.type, description: n.description, body: `${n.body} ${i}` })
+  }
+  assert.deepEqual([store.get('commit-style').description, store.get('commit-style').project], [description, project])
+  // Hand-written YAML that is not JSON reads as before.
+  assert.equal(parseNote('---\nname: x\ndescription: "C:\\Users\\x"\n---\nB').meta.description, 'C:\\Users\\x')
+})
+
 test('save: creates a note and its index line; the same name updates; the Why goes in', () => {
   const { store } = fresh()
   const r = store.save(fb, { now: Date.parse('2026-12-07T10:00:00Z') })

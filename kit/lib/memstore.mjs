@@ -89,6 +89,13 @@ export function parseNote(text) {
 
 const unquote = (v) => {
   v = v.trim()
+  // renderNote writes a quoted value with JSON.stringify (YAML's double quotes escape the same way): read it back so,
+  // or every save of what was read doubles its backslashes. What JSON cannot read (hand-written YAML) goes on below.
+  if (v.startsWith('"') && v.endsWith('"')) {
+    try {
+      return JSON.parse(v)
+    } catch {}
+  }
   if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) return v.slice(1, -1).replace(/\\"/g, '"')
   return v
 }
