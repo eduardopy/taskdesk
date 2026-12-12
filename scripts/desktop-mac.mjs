@@ -44,6 +44,11 @@ export function hostArch(procArch = process.arch) {
 }
 /** The oldest macOS the app runs on (Electron's own minimum). */
 export const MIN_MACOS = '12.0';
+/**
+ * The disk image's format: ULMO (LZMA, macOS 10.15+). About 37 % smaller than UDZO (zlib, hdiutil's level 1): the
+ * arm64 image went from about 224 MB to about 140 MB. Mounting takes a few seconds longer.
+ */
+export const DMG_FORMAT = 'ULMO';
 
 /** Mach-O (thin or fat, either byte order) by its first four bytes. Pure. */
 export function isMachO(head) {
@@ -346,7 +351,7 @@ export function dmg(app, file) {
     run('ditto', [app, path.join(stage, 'Taskdesk.app')]);
     fs.symlinkSync('/Applications', path.join(stage, 'Applications'));
     fs.rmSync(file, { force: true });
-    run('hdiutil', ['create', '-volname', 'Taskdesk', '-srcfolder', stage, '-ov', '-format', 'UDZO', file]);
+    run('hdiutil', ['create', '-volname', 'Taskdesk', '-srcfolder', stage, '-ov', '-format', DMG_FORMAT, file]);
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
   }

@@ -2,6 +2,7 @@
 // scope. Keys are filled in only when Claude Code connects: HTTP servers get their headers from
 // `taskdesk headers <name>` (headersHelper), local servers are started by `taskdesk run <name>`.
 // So ~/.claude.json never holds a key, and nothing depends on the claude.ai account.
+import { mayCall, proxyHeaders, readLive } from './meshlive.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -75,8 +76,8 @@ const same = (a, b) => JSON.stringify(a, Object.keys(a ?? {}).sort()) === JSON.s
 export function register(name, c, { keepLogins = false } = {}) {
   const have = readJson(path.join(HOME, '.claude.json'), {}).mcpServers?.[name]
   // A protected connector (lib/protected.mjs) is never in ~/.claude.json: Taskdesk hands it to a task's session
-  // itself, and only through an approval on the person's iPhone.
-  if (c.protected) {
+  // itself, and only through an approval on the person's iPhone. One at "Never for agents" is not there either.
+  if (c.protected || offForAgents(c)) {
     if (have) tryRun('claude', ['mcp', 'remove', name, '-s', 'user'])
     return false
   }
@@ -208,6 +209,8 @@ export async function addConnector(input, { name: wanted, account, email, client
         const base = label && name.endsWith(`-${label}`) ? name.slice(0, -(label.length + 1)) : name
         const key = n => `${up(base)}_${up(n)}${label ? `_${up(label)}` : ''}`
         for (const h of found.headers) {
+          // A plain header with a fixed value is not a secret: keep it as it is.
+          if (!secretHeaders.includes(h) && !/^authorization$/i.test(h.name)) { c.headers[h.name] = h.value ?? ''; continue }
           const vars = [...(h.value ?? '').matchAll(/\{([^}]+)\}/g)].map(m => m[1])
           // "Authorization" with no template is a bearer token: store just the token.
           if (vars.length) c.headers[h.name] = h.value.replace(/\{([^}]+)\}/g, (_, n) => `\${${key(n)}}`)
@@ -301,6 +304,30 @@ export function adoptGithubConnector({ load = loadConnectors, store = save, reg 
   return { added: !had, updated, removed, keys }
 }
 
+/**
+ * A connector's level, as for passwords and secrets (docs/connectors.md "Levels"): "Fills at once" (free, the default)
+ * or "Never for agents" (`level: 'never'`: turned off for agents; not in ~/.claude.json, the gateway refuses its calls
+ * and leaves it out of its list). "Asks you" is the level of a connector whose sign-in lives on the phone (protected:
+ * Taskdesk keeps that one, server/vault.ts); the kit has no approval step of its own for the others yet.
+ */
+export const LEVELS = ['free', 'never']
+export const offForAgents = c => c?.level === 'never'
+
+/** Sets a connector's level and registers it again (or takes it out of Claude Code). Returns the new level. */
+export function setLevel(name, level, { load = loadConnectors, store = save, reg = register, unreg = unregister } = {}) {
+  if (!LEVELS.includes(level)) throw new Error(`level: ${LEVELS.join(' or ')} (Asks you: only connectors whose sign-in is on your phone)`)
+  const all = load()
+  const c = all[name]
+  if (!c) throw new Error(`No connector ${name}`)
+  if (c.protected) throw new Error(`${name} keeps its sign-in on your phone: its level is set in Taskdesk › Connectors`)
+  if (level === 'never') c.level = 'never'
+  else delete c.level
+  store(all)
+  if (level === 'never') unreg(name)
+  else if (!blockers(c).length) reg(name, c)
+  return level
+}
+
 export function removeConnector(name) {
   const connectors = loadConnectors()
   const existed = name in connectors
@@ -385,13 +412,33 @@ export function applyAll() {
 }
 
 /**
+ * The headers for the gateway: its key, and on the Taskdesk network (the gateway is the desktop app's proxy,
+ * lib/meshlive.mjs) the proxy's secret, read at every call (Claude Code runs the helper at each connect; the secret
+ * changes with every start of the app).
+ */
+export function gatewayHeaders(token, { url = serverMode(), live = readLive() } = {}) {
+  // The app's proxy address with no running app behind it: whatever listens there now must not get the key.
+  if (!mayCall(url, live)) throw new Error('taskdesk: the gateway is the desktop app\'s Taskdesk network; open the desktop app')
+  return { Authorization: `Bearer ${token}`, ...proxyHeaders(url, live) }
+}
+
+/**
  * headersHelper: prints the connector's headers as JSON. `gateway`: the headers for this person's own gateway
  * (`taskdesk headers <name> --gateway`), whatever the connector is here: a Taskdesk server points a session at the
  * gateway also for connectors this kit runs itself (a fresh scheduled run, a folder rule), and the gateway only
  * takes its bearer key.
  */
 export function printHeaders(name, { gateway = false } = {}) {
-  if (gateway || viaGateway(loadConnectors()[name] ?? {})) return process.stdout.write(JSON.stringify({ Authorization: `Bearer ${getSecret(GATEWAY_TOKEN) ?? fail(`taskdesk: key ${GATEWAY_TOKEN} missing`, 3)}` }))
+  if (gateway || viaGateway(loadConnectors()[name] ?? {})) {
+    const token = getSecret(GATEWAY_TOKEN) ?? fail(`taskdesk: key ${GATEWAY_TOKEN} missing`, 3)
+    let headers
+    try {
+      headers = gatewayHeaders(token)
+    } catch (e) {
+      fail(e.message, 3)
+    }
+    return process.stdout.write(JSON.stringify(headers))
+  }
   const c = loadConnectors()[name] ?? fail(`taskdesk: no connector ${name}`, 2)
   const headers = {}
   for (const [k, v] of Object.entries(c.headers ?? {})) headers[k] = fill(v, n => getSecret(n) ?? fail(`taskdesk: key ${n} missing`, 3))

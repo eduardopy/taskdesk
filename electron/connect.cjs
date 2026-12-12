@@ -58,7 +58,7 @@ const TEXT = {
   // the join link the server's setup ended with (docs/deploy.md). A tailnet address still works, as the second way.
   noservice: {
     title: 'Connect to your Taskdesk server',
-    body: 'Paste the join link your server’s setup gave you (taskdesk://join?…). A new one: Settings › Taskdesk network on a device that is in already, or sudo taskdesk-join on the server. No server yet? Set one up below.',
+    body: 'Paste the join code your server’s setup gave you (taskdesk://join?…). A new one: Settings › Taskdesk network on a device that is in already, or sudo taskdesk-join on the server. No server yet? Set one up below.',
   },
   // A server on the Taskdesk network (docs/mesh.md): no Tailscale, the app's own helper connects.
   meshdown: {
@@ -156,7 +156,12 @@ function offlinePage(state) {
   [hidden] { display:none !important }
   html,body { height:100%; margin:0 }
   body { font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",sans-serif; background:var(--bg); color:var(--ink);
-    display:grid; place-items:center; -webkit-app-region:drag; user-select:none }
+    display:grid; place-items:center; user-select:none }
+  /* The window moves by its top strip only, never by the whole page (#1438): Electron keeps a page's drag region after
+     the window navigates on until the next page reports its own, and on the Mac (hidden title bar) a click into a drag
+     region moves the window instead of reaching the page. The whole start page as one drag region left the app's first
+     clicks dead while its page already showed. */
+  .drag { position:fixed; inset:0 0 auto 0; height:44px; -webkit-app-region:drag }
   /* Drawn in the first frame: the window shows on that frame (ready-to-show), so a card that faded in from opacity 0
      left an empty window whenever the next frames came late (#1284). It only settles into place. */
   .card { width:min(420px,86vw); text-align:center; animation:in .35s ease-out }
@@ -194,6 +199,7 @@ function offlinePage(state) {
   body[data-kind=connecting] button, body[data-kind=connecting] .host, body[data-kind=connecting] details { visibility:hidden }
   @media (prefers-reduced-motion: reduce) { .ring, .spin { animation:none !important } }
 </style></head><body>
+<div class="drag"></div>
 <div class="card" role="status" aria-live="polite">
   <div class="orb" aria-hidden="true"><div class="ring"></div><div class="ring"></div><div class="ring"></div><div class="dot"></div></div>
   <h1 id="t"></h1><p id="b"></p>
@@ -201,7 +207,7 @@ function offlinePage(state) {
   <div class="next" id="n"></div>
   <button id="r" type="button">${h('Retry now')}<kbd>↵</kbd></button>
   <div id="m" hidden><p class="alt">${h('Tasks on this Mac don’t need the server.')}</p><button id="mb" type="button" class="alt-btn">${h('Use this Mac')}<kbd>M</kbd></button></div>
-  <form id="f" hidden><input id="u" type="text" placeholder="taskdesk://join?…" spellcheck="false" autocomplete="off" aria-label="${h('Join link of your Taskdesk server')}" title="${h('The join link from your server’s setup. On a tailnet, the server’s https address works too.')}"><button type="submit">${h('Connect')}</button></form>
+  <form id="f" hidden><input id="u" type="text" placeholder="taskdesk://join?…" spellcheck="false" autocomplete="off" aria-label="${h('Join code of your Taskdesk server')}" title="${h('The join code from your server’s setup. On a tailnet, the server’s https address works too.')}"><button type="submit">${h('Connect')}</button></form>
   <div id="su" hidden><p class="alt">${h('No server yet? One with any cloud provider sets itself up, no SSH needed.')}</p><button id="sub" type="button" class="alt-btn">${h('Set up a new server')}<kbd>N</kbd></button></div>
   <button id="c" type="button" class="alt-btn" hidden>${h('Cancel')}<kbd>Esc</kbd></button>
   <div id="cs" hidden><button id="csb" type="button" class="alt-btn" title="${h('Connect to another server, or join one with a code')}">${h('Change server')}<kbd>S</kbd></button></div>

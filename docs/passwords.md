@@ -9,6 +9,11 @@ Code: `server/pwstore.ts` (vaults, sealing, levels, the manager for the website 
 `server/pwimport.ts` (the importers), `server/routes/passwords.ts` (API), `web/PasswordVaults.tsx` (Settings ›
 Passwords). Tests: `server/pwstore.test.ts`, `server/pwimport.test.ts`.
 
+Keys for programs and agents (API keys, tokens, OAuth clients, bot tokens) are items of kind `secret` in the same
+vaults, shown on Settings › Secrets: [secrets.md](secrets.md). They never reach website AutoFill or the phones' vault
+lists. Vaults also run on a computer now (the vault tokens in `<data>/secrets`, on a Mac in the Keychain service
+`taskdesk-vault`).
+
 ## Levels
 
 Every vault has a P-256 key pair. Each secret field of an item (username, password, one-time-code secret, notes, a
@@ -37,6 +42,14 @@ Moving up (free → approval → never) works on the server: it seals the key to
 Moving down needs the key, which only the phone holds: the phone app opens its `keep` copy after the person's
 approval and hands it over for that one change (`setLevel` with the token, see "On the phone"). A free vault can be shown and edited in the web app; protected vaults show titles and
 websites only, and their secret fields can be replaced but not read there.
+
+## The page
+
+Settings › Passwords (G P) starts with the person's vaults: what they use every day comes first. Below them: "Keys for
+agents and programs" (one row that opens Settings › Secrets; the key vaults are not listed here), Your devices, and
+"Connected password managers" (1Password, Bitwarden, KeePassXC). A manager is added with Connect there; the setup
+choices show only while connecting, never as boxes before the first vault. Keys and tokens are on Settings › Secrets
+([secrets.md](secrets.md)).
 
 ## Names
 

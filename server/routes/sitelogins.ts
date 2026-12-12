@@ -71,7 +71,7 @@ function personOf(ctx: Ctx, _own?: boolean): string | null {
 export function register(router: Router) {
   router.add(async (ctx, req, res, url) => {
     const { parts, method } = route(req, url);
-    if (parts[0] !== 'api' || parts[1] !== 'site-logins' || parts.length > 4 || (parts.length === 4 && parts[2] !== 'mac')) return false;
+    if (parts[0] !== 'api' || parts[1] !== 'site-logins' || parts.length > 4 || (parts.length === 4 && parts[2] !== 'mac' && parts[2] !== 'computer')) return false;
     if (!isServer()) return json(res, 200, { available: false });
     const what = parts[2];
     if (!what && method === 'GET') {

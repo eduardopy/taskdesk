@@ -253,3 +253,68 @@ test('toolMode: Apps Script and Gmail filter tools of Google need writing, also 
   assert.equal(toolMode(g, 'send_gmail_message', false), 'write');
   assert.equal(toolMode({ provider: 'microsoft' }, 'list-mail-rules', true), 'read');
 });
+
+test('setVaultClient: admin-saved Google/Microsoft client IDs persist, validate, and follow env > saved > cloud', async () => {
+  v._reset();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gclient-saved-'));
+  const cloudId = '100-cloud.apps.googleusercontent.com';
+  const savedId = '200-saved.apps.googleusercontent.com';
+  const envId = '300-env.apps.googleusercontent.com';
+  fs.writeFileSync(path.join(dir, 'google.json'), JSON.stringify({ phone: cloudId }));
+  const noCloud = { TASKDESK_OAUTH_DIR: path.join(dir, 'nope'), TASKDESK_APNS_TOPIC: 'com.example.ios' };
+  const withCloud = { TASKDESK_OAUTH_DIR: dir, TASKDESK_APNS_TOPIC: 'com.example.ios' };
+
+  assert.equal(v.vaultClientsState(noCloud).google.configured, false);
+  assert.equal(v.vaultClientsState(noCloud).google.source, null);
+  assert.equal(v.vaultClientsState(noCloud).google.bundleId, 'com.example.ios');
+  assert.equal(v.vaultClientsState(withCloud).google.source, 'cloud');
+
+  // Validation rejects secrets and garbage.
+  assert.throws(() => v.setVaultClient('google', 'GOCSPX-not-a-client-id', noCloud), /\.apps\.googleusercontent\.com/);
+  assert.throws(() => v.setVaultClient('microsoft', 'not a uuid!', noCloud), /Microsoft application/);
+  assert.throws(() => v.setVaultClient('dropbox', 'abc', noCloud), /Unknown provider/);
+
+  // Saving works immediately and beats the Cloud client, while env still wins and off disables.
+  const st = v.setVaultClient('google', `  ${savedId}  `, noCloud);
+  assert.equal(st.google.configured, true);
+  assert.equal(st.google.source, 'saved');
+  assert.equal(st.google.clientId, savedId);
+  assert.equal(v.providers(noCloud)[0]?.clientId, savedId);
+  assert.equal(v.providers(withCloud)[0]?.clientId, savedId);
+  assert.equal(v.providers({ ...withCloud, TASKDESK_VAULT_GOOGLE_CLIENT_ID: envId })[0]?.clientId, envId);
+  assert.equal(v.vaultClientsState({ ...withCloud, TASKDESK_VAULT_GOOGLE_CLIENT_ID: envId }).google.source, 'env');
+  assert.deepEqual(v.providers({ ...noCloud, TASKDESK_VAULT_GOOGLE_CLIENT_ID: 'off' }), []);
+  assert.equal(v.vaultClientsState({ ...noCloud, TASKDESK_VAULT_GOOGLE_CLIENT_ID: 'off' }).google.source, 'off');
+
+  // Persists on disk across a reload.
+  const again = await import(`./vault.ts?clients=${Date.now()}`);
+  assert.equal(again.vaultClientsState(noCloud).google.clientId, savedId);
+  assert.equal(again.providers(noCloud)[0]?.clientId, savedId);
+
+  // Clearing removes it cleanly.
+  const cleared = v.setVaultClient('google', '', noCloud);
+  assert.equal(cleared.google.configured, false);
+  assert.equal(cleared.google.source, null);
+  assert.deepEqual(v.providers(noCloud), []);
+});
+
+test('level: "Never for agents" ends open requests and accesses and takes the connector from tasks; "Asks you" brings it back', async () => {
+  const acc = fresh();
+  const { protectedConnectors } = await import('./vaultmcp.ts');
+  const open = v.request({ person: 'alice', taskId: 't-off', taskTitle: 'Mail', account: acc, reason: 'Read', minutes: 15 });
+  const on = v.request({ person: 'alice', taskId: 't-on', taskTitle: 'Mail', account: acc, reason: 'Read', minutes: 15 });
+  v.approve('alice', on.id, TOKEN, 3600, 'Mail.Read');
+  assert.deepEqual(protectedConnectors('alice').map((c) => c.name), ['microsoft-someone']);
+  v.setAccountLevel('alice', 'microsoft-someone', 'never');
+  assert.equal(v.getGrant(open.id)?.state, 'expired');
+  assert.equal(v.getGrant(on.id)?.state, 'ended');
+  assert.equal(v.getGrant(on.id)?.endedBy, 'off');
+  assert.equal(v.accessOf(on.id), null);
+  assert.deepEqual(protectedConnectors('alice'), []);
+  // Fills at once is no level for it: the sign-in lives on the phone.
+  assert.throws(() => v.setAccountLevel('alice', 'microsoft-someone', 'free' as 'never'), /phone/);
+  assert.throws(() => v.setAccountLevel('bob', 'microsoft-someone', 'never'), /No such connector/);
+  v.setAccountLevel('alice', 'microsoft-someone', 'approval');
+  assert.equal(v.accountOfConnector('alice', 'microsoft-someone')?.off, undefined);
+  assert.deepEqual(protectedConnectors('alice').map((c) => c.name), ['microsoft-someone']);
+});

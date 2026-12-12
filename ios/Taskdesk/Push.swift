@@ -145,7 +145,8 @@ final class Push: NSObject, ObservableObject {
     /// asks for Face ID once (MacView.swift addMacLogins).
     func checkVault() async {
         await ApprovalCenter.shared.refresh(force: true)
-        guard ApprovalCenter.shared.shown.isEmpty, let pairing = Pairing.load(), let data = try? await API(pairing: pairing).send("/api/vault", timeout: 10),
+        // The answer that read just got (one request, not a second one here).
+        guard ApprovalCenter.shared.shown.isEmpty, let data = ApprovalCenter.shared.vault,
               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let logins = o["logins"] as? [String: Any]
         if logins?["macToAdd"] is [String: Any] && MacGuardKey.pairedLoginsKey != nil { openMac = true }

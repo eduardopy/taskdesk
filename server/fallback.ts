@@ -46,6 +46,15 @@ export { byRoom, roomOf } from '../web/suborder.ts';
 
 export type Candidate = { id: string; ready: boolean };
 
+/**
+ * Like Claude's accounts: a task whose Codex or Antigravity account is out moves to the next account of the same kind
+ * first (in the given order), then to the other subscriptions. `kind`: the kind of the provider it leaves.
+ */
+export function sameKindFirst<T extends { kind: string }>(subs: T[], kind: string | undefined): T[] {
+  if (!kind) return subs;
+  return [...subs.filter((p) => p.kind === kind), ...subs.filter((p) => p.kind !== kind)];
+}
+
 /** The subscriptions a limited task may move to, in the given order: ready, not `from`, not limited. */
 export function rankFallbacks(from: string, ordered: Candidate[], limited: (id: string) => boolean): string[] {
   return ordered.filter((c) => c.id !== from && c.ready && !limited(c.id)).map((c) => c.id);
@@ -65,13 +74,18 @@ export type TierModel = { id: string; label?: string; description?: string; isDe
  */
 export function tierModels(kind: Kind, models: TierModel[]): { strong: string; fast: string } {
   if (kind === 'claude') return { strong: 'opus', fast: 'sonnet' };
-  const list = models.filter((m) => m.id && !/previous|legacy|deprecated/i.test(m.description ?? ''));
+  const all = models.filter((m) => m.id && !/previous|legacy|deprecated/i.test(m.description ?? ''));
+  const nonOrch = all.filter((m) => !/orchestrator/i.test(m.id));
+  const list = nonOrch.length ? nonOrch : all;
   const text = (m: TierModel) => `${m.id} ${m.label ?? ''} ${m.description ?? ''}`;
+  const idLabel = (m: TierModel) => `${m.id} ${m.label ?? ''}`;
   const strong =
     list.find((m) => /most capable|strongest|complex/i.test(m.description ?? '')) ??
-    list.find((m) => /\b(pro|ultra|neon|max)\b/i.test(text(m)) && !/flash|\bmini\b|\blite\b|\bfast\b/i.test(`${m.id} ${m.label ?? ''}`));
+    list.find((m) => /\b(pro|ultra|neon|max)\b/i.test(text(m)) && !/flash|\bmini\b|\blite\b|\bfast\b/i.test(idLabel(m)));
   const def = list.find((m) => m.isDefault);
-  const fast = (def && def.id !== strong?.id ? def : undefined) ?? list.find((m) => /flash|\bmini\b|\blite\b/i.test(`${m.id} ${m.label ?? ''}`) && m.id !== strong?.id);
+  const fast =
+    (def && def.id !== strong?.id ? def : undefined) ??
+    list.find((m) => /flash|\bcarbon\b|\bmini\b|\blite\b|\bhydrogen\b/i.test(idLabel(m)) && m.id !== strong?.id);
   return { strong: strong?.id ?? def?.id ?? '', fast: fast?.id ?? def?.id ?? strong?.id ?? '' };
 }
 

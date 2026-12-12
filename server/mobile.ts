@@ -1,6 +1,6 @@
 // The iPhone app's door into Taskdesk: a second listener on this Mac's Tailscale address only (never 0.0.0.0),
 // with a bearer token from ~/.taskdesk/mobile-token. It opens a small part of the API: read tasks and chats,
-// reply, answer questions, pick a next step or tick a to-do of a done card, start, stop, resume, archive and remind tasks, dictation, and the media files of the chat,
+// a push stream of what changed (/api/stream, mobilestream.ts), reply, answer questions, pick a next step or tick a to-do of a done card, start, stop, resume, archive and remind tasks, dictation, and the media files of the chat,
 // who the phone acts as (/api/me), the people on a shared server (/api/people), its push token (/api/push, push.ts)
 // and the server browser's status and live view (a ticket from /api/browser/ticket, then the WebSocket /browser/<profile>, mobileUpgrade).
 // Multiplayer (people.json): one token per person (<DATA_DIR>/mobile-tokens/<person>), so a request acts as that
@@ -20,9 +20,13 @@ import { can } from './authz.ts';
 import { LOCAL_CTX, type Ctx } from './ctx.ts';
 import { getPerson, isMultiplayer, listPeople, personByLogin } from './people.ts';
 import { PREVIEW_PREFIX, servePreview } from './preview.ts';
+import { AVATAR_PATH, serveAvatar } from './avatars.ts';
 import { isServer } from './mode.ts';
 import { meshConfig } from './mesh.ts';
+import { SHARE_PREFIX, servePhoneShare } from './meshshare.ts';
 import { jsonCached, jsonCachedBy, requestUrl } from './routes/router.ts';
+import { toWire } from './publictask.ts';
+import { openStream } from './mobilestream.ts';
 import { idempotent, IDEMPOTENT_SERVER_HEADER, tapBody } from './idempotency.ts';
 import { forgetPhoneSeen, notePhoneSeen, notifyTest, previewOf, registerPhone, removeDevice } from './push.ts';
 import { quietAway, viewOf } from '../web/view.ts';
@@ -207,6 +211,16 @@ export function pairLink(ctx: Ctx, host: string | null = tailscaleIp()): PairRes
   return { ok: true, url: `taskdesk://pair?host=${host}&port=${MOBILE_PORT}&token=${token}`, host, port: MOBILE_PORT };
 }
 
+/** What GET /api/mobile/pair answers (pure). A server on the Taskdesk network (docs/mesh.md) pairs a phone with the
+ *  phone join code instead (⇧I makes it with POST /api/mesh/join, the person's own click), so a missing Tailscale is
+ *  no error there: `mesh: true`, plus the Tailscale link when Tailscale runs too (offered as the other way). Refusals
+ *  (an agent, another person, the listener off) stay refusals. */
+export function pairReply(r: PairResult, mesh: boolean): { status: number; body: Record<string, unknown> } {
+  if (r.ok) return { status: 200, body: { url: r.url, host: r.host, port: r.port, mesh } };
+  if (mesh && r.status === 503) return { status: 200, body: { mesh: true } };
+  return { status: r.status, body: { error: r.error } };
+}
+
 /** Only Tailscale peers (and this Mac) may talk to the listener, also if a packet for the address arrives on another interface. */
 function fromTailnet(req: http.IncomingMessage): boolean {
   const a = (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
@@ -220,7 +234,7 @@ function isLocal(ip: string): boolean {
 
 function json(res: http.ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
-  res.end(JSON.stringify(body));
+  res.end(toWire(body));
 }
 
 /** Chat events for the phone: tool calls without their (large) input and output. The step list's tools keep theirs
@@ -238,6 +252,9 @@ export function slimEvents(list: ChatEvent[]) {
 const TASK_ACTIONS = new Set(['reply', 'react', 'send-now', 'cancel-queued', 'explain', 'next', 'todo', 'archive', 'unarchive', 'stop', 'resume', 'start-now', 'compact', 'clear', 'remind', 'unremind', 'place', 'card-command',
   // A Bot from the phone (docs/bots.md): its settings and End Bot, a rename, and its routines (pause, resume, run now).
   'bot', 'rename', 'pause-job', 'resume-job', 'run-job',
+  // Take a Bot over that its owner offered to the person, or say no (handover.ts checks it is their own click; the
+  // phone's bearer token is the person's, never an agent's).
+  'take-bot',
   // The model of a task (the Android app's model picker; the route checks the provider, as on the web).
   'model',
   // Priority on or off (pinned at the top, a pop-up and a time-sensitive push for its cards).
@@ -262,7 +279,8 @@ export function allowed(method: string, parts: string[]): boolean {
   if (parts[1] === 'places') return parts.length === 2 ? method === 'GET' || method === 'POST' : method === 'POST' && ((parts.length === 3 && parts[2] === 'default') || (parts.length === 4 && parts[3] === 'remove'));
   // The Taskdesk network (routes/mesh.ts): the person's devices, a one-time join code for a new one, and removing one.
   // The phone is the person's own (its bearer token), never an agent: mesh.ts refuses agents for both.
-  if (parts[1] === 'mesh') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && parts[2] === 'join' && method === 'POST') || (parts.length === 4 && parts[2] === 'devices' && method === 'DELETE');
+  // Shares: a link to the server's own page on another port opens by sharing that port first (web/netlinks.ts `port`).
+  if (parts[1] === 'mesh') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && (parts[2] === 'join' || parts[2] === 'shares') && method === 'POST') || (parts.length === 4 && parts[2] === 'devices' && method === 'DELETE');
   // The Claude accounts and other providers with their usage limits (read only; never a token or key): the usage overview.
   if (parts[1] === 'accounts' && parts.length === 2) return method === 'GET';
   // POST: add a provider from the phone (below).
@@ -286,12 +304,15 @@ export function allowed(method: string, parts: string[]): boolean {
   // its env file, so there the call stays off the phone.
   if (parts[1] === 'providers' && parts.length === 4 && parts[3] === 'key') return method === 'POST' && (!isServer() || isMultiplayer());
   // Dictation: the same whisper.cpp transcription and AI clean-up as on the Mac.
-  // Voice messages: the recording, transcribed after it was sent (voice.ts).
-  if (parts[1] === 'voice') return method === 'POST' && parts.length === 2;
-  if (parts[1] === 'dictate') return method === 'POST' && (parts.length === 2 || (parts.length === 3 && parts[2] === 'cleanup'));
+  // Voice messages: the recording, transcribed after it was sent (voice.ts); its text for the reply box (dictation).
+  if (parts[1] === 'voice') return (method === 'POST' && parts.length === 2) || (method === 'GET' && parts.length === 4 && parts[3] === 'text');
+  // GET: the person's dictation status with their languages (Apple Speech on the phone needs one).
+  if (parts[1] === 'dictate') return (method === 'POST' || (method === 'GET' && parts.length === 2)) && (parts.length === 2 || (parts.length === 3 && parts[2] === 'cleanup'));
   if (parts[1] === 'tasks' && parts.length === 2) return method === 'POST';
-  // The person's own "Working as its own chip"; every other setting stays on the Mac.
-  if (parts[1] === 'settings' && parts.length === 3 && (parts[2] === 'working-chip' || parts[2] === 'voice' || parts[2] === 'bug-offers' || parts[2] === 'language')) return method === 'POST';
+  // The phone can write specific personal settings through their dedicated routes.
+  if (parts[1] === 'settings' && parts.length === 3 && (parts[2] === 'working-chip' || parts[2] === 'voice' || parts[2] === 'bug-offers' || parts[2] === 'language' || parts[2] === 'time-zone')) return method === 'POST';
+  // The favourite models of the model picker (the same list on every device): read and save the whole list.
+  if (parts[1] === 'settings' && parts.length === 3 && parts[2] === 'favorites') return method === 'GET' || method === 'POST';
   // Settings › Care (routes/care.ts, docs/care.md): the status and the person's own care settings.
   if (parts[1] === 'care') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && parts[2] === 'settings' && method === 'POST');
   // Bug reports to the Taskdesk team (routes/reports.ts): the list, a preview, sending, an offered report.
@@ -377,7 +398,8 @@ export async function vaultRoute(ctx: Ctx, req: http.IncomingMessage, res: http.
       const g = macGuardShown(ctx.person);
       const queued = unpairQueued(ctx.person);
       const platform = new URL(req.url ?? '/', 'http://x').searchParams.get('platform') === 'android' ? 'android' : 'ios';
-      return json(res, 200, { providers: providers(process.env, platform), accounts: accountsOf(person), grants: grantsOf(person), logins: isServer() ? { ...phoneView(person), macKeep: macKeepNeeds(person) } : null, sms: isServer() ? smsView(person) : [], mac: { connected: macStatus(ctx.person).online, paired: (g?.paired ?? false) && !(queued && !g?.live), on: g?.on ?? false, phone: g?.phone ?? null, unpairQueued: queued, setOnMac: macHasCap(ctx.person, 'guard-set'), id: g?.mac ?? null, grants: macGrantsOf(ctx.person), pair2: macHasCap(ctx.person, 'guard-pair2'), loginsMac: isServer() ? macSignedKey(person) : null } });
+      // With an ETag (router.ts jsonCached): the approval popup polls it while the app is open, mostly unchanged (a 304).
+      return jsonCached(req, res, { providers: providers(process.env, platform), accounts: accountsOf(person), grants: grantsOf(person), logins: isServer() ? { ...phoneView(person), macKeep: macKeepNeeds(person) } : null, sms: isServer() ? smsView(person) : [], mac: { connected: macStatus(ctx.person).online, paired: (g?.paired ?? false) && !(queued && !g?.live), on: g?.on ?? false, phone: g?.phone ?? null, unpairQueued: queued, setOnMac: macHasCap(ctx.person, 'guard-set'), id: g?.mac ?? null, grants: macGrantsOf(ctx.person), pair2: macHasCap(ctx.person, 'guard-pair2'), loginsMac: isServer() ? macSignedKey(person) : null } });
     }
     // Taskdesk's own vaults (pwstore.ts): the phone reads them itself (its keep copy of each vault's key, Face ID).
     if (parts.length === 3 && parts[2] === 'passwords' && method === 'GET') return json(res, 200, { person, vaults: phoneVaultsOf(person) });
@@ -582,7 +604,15 @@ export function mobileHandler(api: ApiHandler, media: Handler, whois: Whois = ta
         if (Number(req.headers['content-length'] ?? 0) > limit) return json(res, 413, { error: 'Too large' });
         const method = req.method ?? 'GET';
         const parts = url.pathname.split('/').filter(Boolean);
+        // A network-only share link in the phone app's preview (meshshare.ts `servePhoneShare`): only with the bearer
+        // token, which the app's own loader adds, so the page shows on an origin of the app's own, never here.
+        if (url.pathname.startsWith(SHARE_PREFIX)) return void servePhoneShare(req, res, url, ctx.person, isMultiplayer());
         if (url.pathname === '/media' && method === 'GET') return void media(req, res, url, ctx);
+        // A person's profile picture (avatars.ts): with the phone's bearer token, for the people of a shared server.
+        if (url.pathname.startsWith(AVATAR_PATH) && method === 'GET') {
+          if (!isMultiplayer()) return json(res, 404, { error: 'Not found' });
+          return void serveAvatar(res, url.pathname);
+        }
         // The list (tasklist.ts): slim, gzipped, with an ETag (an unchanged list is a 304 without a body);
         // `?archived=none` without the archive, which comes in pages from /api/tasks/archive.
         const listed = (t: Task) => { const s = slimTask(t); const preview = previewOf(t); return preview ? { ...s, preview } : s; };
@@ -603,7 +633,14 @@ export function mobileHandler(api: ApiHandler, media: Handler, whois: Whois = ta
           const task = getTask(parts[2]);
           // Same rule as the web's events route: the WhatsApp chat is its owner's alone (authz.ts `can`).
           if (!task || !can(ctx, task, 'read')) return json(res, 404, { error: 'No such task' });
-          return json(res, 200, slimEvents(getEvents(task.id)));
+          // gzipped with an ETag: the open chat polls every 2.5 s and mostly gets a 304 without a body.
+          return void jsonCached(req, res, slimEvents(getEvents(task.id)));
+        }
+        // The push stream (mobilestream.ts): Server-Sent Events that say when the list or a chat changed, so the app
+        // loads them then instead of polling; only about tasks this person may read.
+        if (url.pathname === '/api/stream' && method === 'GET') {
+          // At every heartbeat the token is checked again like a new request: a revoked one or a removed person ends it.
+          return void openStream(ctx, req, res, url, async () => (await mobileCtxFor(req, whois))?.person === ctx.person);
         }
         // A send the app repeats after it lost the answer (same Idempotency-Key) gets the first answer again instead of
         // running twice (idempotency.ts; docs/mesh.md "Requests and the connection").

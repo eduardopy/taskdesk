@@ -292,6 +292,7 @@ private struct KeyCard: View {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(provider.name).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink)
+                    if let email = provider.email { Text(email).font(.caption).textSelection(.enabled) }
                     Text(provider.ready ? tr("Key set") : provider.status).font(.caption).foregroundStyle(provider.ready ? Palette.inkFaint : Palette.danger)
                 }
                 Spacer()

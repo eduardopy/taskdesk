@@ -129,9 +129,17 @@ test('limits: new setups per address and hour, reads through the rate limiting b
   assert.equal((await req(limited, 'GET', ID)).status, 404);
   assert.equal((await req(limited, 'GET', ID)).status, 429);
   // Without the binding the same limit counts in the database.
+  // The database counts per clock minute: hold the clock inside one minute so a minute change cannot split the count.
   const plain = env(fakeD1(), { IP_SALT: 'test-salt' });
+  const realNow = Date.now;
+  const frozen = Math.floor(realNow() / 60000) * 60000 + 1000;
+  Date.now = () => frozen;
   let st = 0;
-  for (let i = 0; i <= LIMITS.getPerMinute; i++) st = (await req(plain, 'GET', ID, { ip: '192.0.2.77' })).status;
+  try {
+    for (let i = 0; i <= LIMITS.getPerMinute; i++) st = (await req(plain, 'GET', ID, { ip: '192.0.2.77' })).status;
+  } finally {
+    Date.now = realNow;
+  }
   assert.equal(st, 429);
   assert.equal((await req(plain, 'GET', ID, { ip: '192.0.2.78' })).status, 404);
   // The counters hold no plain or plainly hashed address.

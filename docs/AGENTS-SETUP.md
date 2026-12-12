@@ -91,10 +91,12 @@ follow "Install on a server instead" below; the app's start page takes the join 
 
 The app opens on its welcome tour, the AI setup only. Tell the person what comes, one screen at a time:
 
-1. **Where should your agents live?** Self-hosted (preselected) or Taskdesk Cloud (coming soon, only a link). Self-hosted
-   asks "Set one up now" (pick a provider in the tour: it opens the provider's create page and puts the user data on
-   the clipboard, or copies one prompt for a coding agent to do it, then shows the install live and joins by itself)
-   or "I already have a Taskdesk server" (paste its join code; a pasted `taskdesk://join` link anywhere jumps there).
+1. **Do you already have a Taskdesk server?** No, set one up for me (preselected), Yes, I have a join code (paste it
+   right there; a pasted `taskdesk://join` link anywhere jumps there) or Taskdesk Cloud (coming soon, only a link).
+   No shows the providers: first the ones the app creates the server at with an API key (Hetzner, DigitalOcean,
+   Vultr, Akamai: Create it for me opens Create my server for that provider), then the ones with steps (it opens the
+   provider's create page and puts the user data on the clipboard), and one line to copy a prompt for a coding agent;
+   then the install live and the join by itself.
    Only this computer is the small grey link below, behind a warning ("Use this computer anyway"). Pick it only when
    the person wants no server now: the setup session offers one later.
 2. **Install what Taskdesk needs.** The app installs it by itself, without admin rights or Homebrew: Claude Code, the

@@ -47,7 +47,10 @@ struct ServerView: View {
                         }
                     }
                     if let app = ServerInfo.thisApp { LabeledContent(tr("This app"), value: app) }
-                    LabeledContent(tr("Channel"), value: ServerInfo.channelName(update?.channel ?? v.channel))
+                    // When the person can switch the channel in Updates below, don't show a duplicate display-only Channel row here (#1325).
+                    if !(Host.isServer && ServerInfo.canSwitchChannel(update)) {
+                        LabeledContent(tr("Channel"), value: ServerInfo.channelName(update?.channel ?? v.channel))
+                    }
                     LabeledContent(tr("Newest"), value: ServerInfo.behindLabel(v.behind?.commits) ?? tr("Up to date"))
                 } header: { Text(tr("Version")) } footer: {
                     if let b = v.behind, b.commits > 0, let latest = b.latest {
@@ -114,8 +117,10 @@ struct ServerView: View {
                 }))
                 .tint(Palette.live)
                 .disabled(busy || store.offline)
-                Picker(tr("Channel"), selection: Binding(get: { u.channel == "trunk" ? "edge" : (u.channel ?? "stable") }, set: { c in
-                    Task { await ask(["channel": c], done: tr("Channel: {channel}. The server follows it from the next check.", ["channel": ServerInfo.channelName(c)])) }
+                Picker(tr("Channel"), selection: Binding(get: { ServerInfo.channelId(u.channel) }, set: { c in
+                    if c != ServerInfo.channelId(u.channel) {
+                        Task { await ask(["channel": c], done: tr("Channel: {channel}. The server follows it from the next check.", ["channel": ServerInfo.channelName(c)])) }
+                    }
                 })) {
                     ForEach(ServerInfo.channels, id: \.id) { c in Text(c.label).tag(c.id) }
                 }
@@ -127,7 +132,7 @@ struct ServerView: View {
             if !u.installed {
                 Text(tr("Automatic updates are not set up on this server yet. Once as root on the server: sudo /opt/taskdesk-deploy/scripts/update-server.sh. After that every update goes through Taskdesk."))
             } else if u.admin == true {
-                Text(tr("Checks every 5 minutes. A new version that restarts the service waits up to 10 minutes for a moment without a working task; tasks resume after it.") + " " + (ServerInfo.channels.first { $0.id == (u.channel ?? "stable") }?.tip ?? ""))
+                Text(tr("Checks every 5 minutes. A new version that restarts the service waits up to 10 minutes for a moment without a working task; tasks resume after it.") + " " + (ServerInfo.channels.first { $0.id == ServerInfo.channelId(u.channel) }?.tip ?? ""))
             } else {
                 Text(tr("Everyone of the server can update it now.") + " " + (u.admins?.isEmpty == false ? tr("{admins} can change the channel and automatic updates.", ["admins": u.admins!.joined(separator: ", ")]) : tr("An admin of the server can change the channel and automatic updates.")))
             }
@@ -171,7 +176,12 @@ struct ServerView: View {
         busy = true
         defer { busy = false }
         do {
-            update = try await api.askServerUpdate(body)
+            var next = try await api.askServerUpdate(body)
+            if let picked = body["channel"] as? String {
+                // The server writes the channel request to disk and updates status.json asynchronously: show the picked channel right away.
+                next.channel = picked
+            }
+            update = next
             note = (true, done)
             // The answer has no version: keep the one we have, and read it all again once the request is picked up.
             try? await Task.sleep(nanoseconds: 1_500_000_000)

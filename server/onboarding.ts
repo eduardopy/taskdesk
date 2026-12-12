@@ -12,8 +12,10 @@ export type StepId = 'hello' | 'use' | 'install' | 'model' | 'github' | 'compute
  *  (one screen in the app: hello + use; the setup session picks its items by that), then the AI setup. (The shortcut
  *  practice is gone; a tour file that still names it reads without it, `loadTour`.) */
 export const ALL_STEPS: StepId[] = ['hello', 'use', 'install', 'model', 'github', 'computer', 'access', 'intro'];
-/** The first start on a computer (agents run on it): name and use, install what Taskdesk needs, the model sign-in, computer use (Mac). */
-export const TOUR_STEPS: StepId[] = ['hello', 'use', 'install', 'model', 'computer', 'access'];
+/** The first start on a computer (agents run on it): the same order as on a server (SERVER_STEPS), plus the install
+ *  step (a server's admin installs what it needs): name and use, install, the model, GitHub, computer use (Mac), the
+ *  three short cards. Only install (here) and the computer's import (the app's screen on a server) differ. */
+export const TOUR_STEPS: StepId[] = ['hello', 'use', 'install', 'model', 'github', 'computer', 'access', 'intro'];
 /** The first start on a server (after the desktop app joined it): name and use, the model (required), GitHub (skippable), computer
  *  use on the person's Mac, then the short tour of three cards (tasks; cards and Needs you; the phone). No install:
  *  the server's admin installs what it needs. */
@@ -40,11 +42,15 @@ export const isStepId = (s: unknown): s is StepId => typeof s === 'string' && (A
  *  step only on a computer (a server's admin installs what it needs). */
 export const defaultSteps = (mac: boolean, server = false): StepId[] => (server ? SERVER_STEPS : TOUR_STEPS).filter((s) => (mac || !MAC_APP_STEPS.includes(s)) && !(server && s === 'install'));
 
-/** A list an app sent: known steps only, in the tour's order, the Mac-app pair only together and only on a Mac. */
+/** A list an app sent: known steps only, in the tour's order. On a computer's own service the Mac-app pair only together
+ *  and only on a Mac. On a server the question is about the person's computer, whatever it runs: the desktop app on
+ *  Windows or Linux asks 'computer' alone (no permissions screen there), on a Mac with 'access'. */
 export function cleanSteps(v: unknown, mac: boolean, server = false): StepId[] | null {
   if (!Array.isArray(v)) return null;
   let want = ALL_STEPS.filter((s) => v.includes(s) && !(server && s === 'install'));
-  if (!mac || !MAC_APP_STEPS.every((s) => want.includes(s))) want = want.filter((s) => !MAC_APP_STEPS.includes(s));
+  if (server) {
+    if (!want.includes('computer')) want = want.filter((s) => s !== 'access');
+  } else if (!mac || !MAC_APP_STEPS.every((s) => want.includes(s))) want = want.filter((s) => !MAC_APP_STEPS.includes(s));
   return want.length ? want : null;
 }
 
@@ -68,8 +74,8 @@ export const HOW: Record<StepId, string> = {
   model:
     'Connect a model first: Claude (`claude auth login` in a terminal, or on a server POST /api/accounts/add), or another provider (GET /api/providers, POST /api/providers {kind, key?, baseUrl?}). GET /api/setup says models.ready. Then {step: "model", action: "done"}; it is refused while no model is ready. Skip marks the setup item "model" as Later.',
   github: 'The person signs in (POST /api/github/login is the person\'s own; an agent puts `taskdesk github login` on a card). {step: "github", action: "done"} is refused until `gh` is signed in. Skip marks the setup item "github" as Later.',
-  computer: 'Recommended: "on". value "on" or "off": Settings › Features › Computer use (POST /api/settings {features: {computerUse}}) and the setup item "cua" (on: back on the list, off: declined). Off or skip also skips "access".',
-  access: 'The two macOS permissions for Cua Driver: GET /api/mac-permissions, POST /api/mac-permissions/cua opens the guide. Then done, or skip.',
+  computer: 'Recommended: "on". value "on" or "off": Settings › Features › Computer use (POST /api/settings {features: {computerUse}}) and the setup item "cua" (on: back on the list, off: declined). Off or skip also skips "access". Where "access" follows (a Mac), "on" only answers the question: computer use is turned on (and Cua Driver installed) by "access" done.',
+  access: 'The two macOS permissions for Cua Driver: GET /api/mac-permissions, POST /api/mac-permissions/cua opens the guide. Done turns computer use on (the desktop app installs Cua Driver if it is missing). Skip means not now: nothing is installed or asked, computer use stays off and the setup item "cua" is Later; only the person\'s explicit yes turns it on later.',
   intro: 'Three short cards for the person (tasks; cards and Needs you; the phone app); an agent marks it done or skips it.',
 };
 
@@ -100,6 +106,27 @@ export function mark(t: Tour, id: StepId, action: Action, by: Who, value?: unkno
     }
   }
   return { ...t, marks };
+}
+
+/**
+ * What the computer-use steps do to Settings › Features › Computer use and the setup item "cua" (#1373). Where the
+ * permissions screen follows (`permissions`: a Mac's own service whose tour has the 'access' step), the yes on
+ * 'computer' is only the question answered: Cua Driver is installed (the desktop app installs it once
+ * `computerUse` is true, electron/cuadriver.cjs) only after the person acts on the permissions screen. Its Skip means
+ * "not now": computer use off (no install, no daemon, no macOS prompt) unless it was already on, and the item Later,
+ * so Settings › Features or the setup chat turns it on later. Without a permissions screen (a server: the desktop app
+ * on it has no screen for them) the yes turns it on at once, as before. `current`: computerUse as saved now.
+ */
+export function computerEffect(step: 'computer' | 'access', action: 'done' | 'skip', o: { value?: unknown; permissions: boolean; current?: boolean }): { computerUse?: boolean; item?: 'unskip' | 'decline' | 'skip' } | null {
+  if (step === 'computer') {
+    const on = action === 'done' ? computerOn(o.value) : false;
+    if (on === null) return null;
+    if (!on) return { computerUse: false, item: 'decline' };
+    return o.permissions ? { item: 'unskip' } : { computerUse: true, item: 'unskip' };
+  }
+  if (!o.permissions) return {};
+  if (action === 'done') return { computerUse: true, item: 'unskip' };
+  return o.current === true ? { item: 'skip' } : { computerUse: false, item: 'skip' };
 }
 
 /** The 'computer' answer: true, false, or null when it is none of on/off/yes/no/true/false. */

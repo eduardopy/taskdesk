@@ -77,7 +77,15 @@ export function codexOptions(m: { supportedReasoningEfforts?: unknown; defaultRe
     .filter((t): t is string => !!t && t !== 'default' && t !== 'standard');
   if (tiers.length)
     out.push({ id: 'serviceTier', label: 'Service Tier', type: 'select', options: [{ id: 'default', label: 'Standard', isDefault: true }, ...[...new Set(tiers)].map((t) => ({ id: t, label: levelLabel(t) }))] }); // i18n-ignore: translated where shown
-  return out;
+  return out.map(preferMedium);
+}
+
+/** Prefer Medium on reasoning controls that offer it, including previously saved ACP descriptors. */
+export function preferMedium(d: OptionDescriptor): OptionDescriptor {
+  if (d.type !== 'select' || !(d.role === 'reasoning' || REASONING_IDS.includes(d.id))) return d;
+  const medium = d.options.find(o => o.id.toLowerCase() === 'medium' || o.label.toLowerCase() === 'medium');
+  if (!medium) return d;
+  return { ...d, options: d.options.map(o => ({ ...o, isDefault: o === medium })) };
 }
 
 /** The value in effect: the task's pick when the model offers it, else the model's default. */

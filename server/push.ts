@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import http2 from 'node:http2';
 import path from 'node:path';
 import { createPrivateKey, sign, type KeyObject } from 'node:crypto';
-import { DATA_DIR, getEvents, getTask, listTasks, onChange, type Task } from './store.ts';
+import { DATA_DIR, getEvents, getTask, listTasks, isTakeover, onChange, type Task } from './store.ts';
 import { chatLive } from './channels.ts';
 import { FCM_TOKEN_RE, fcmConfig, fcmData, fcmSend, type FcmConfig } from './fcm.ts';
 import { notifyBrowsers, type WebSub } from './webpush.ts';
@@ -56,11 +56,26 @@ const HASH_RE = /^[0-9a-f]{64}$/;
 
 // ---------- devices ----------
 
+/** The phones as saved. Only a missing file is no phones; a file that does not read throws, so that no register or
+ *  remove saves over it and drops every other phone. */
+function readDevices(): Device[] {
+  let list: unknown;
+  try {
+    list = JSON.parse(fs.readFileSync(DEVICES_FILE, 'utf8'));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw new Error(`The list of phones for notifications does not read: ${(e as Error).message}`);
+  }
+  if (!Array.isArray(list)) throw new Error('The list of phones for notifications does not read: it is not a list.');
+  return (list as Device[]).filter(validToken);
+}
+
+/** For sending and showing: a list that does not read counts as no phones, and the log says why. */
 function loadDevices(): Device[] {
   try {
-    const list = JSON.parse(fs.readFileSync(DEVICES_FILE, 'utf8')) as Device[];
-    return Array.isArray(list) ? list.filter(validToken) : [];
-  } catch {
+    return readDevices();
+  } catch (e) {
+    console.error(`[push] ${(e as Error).message}`);
     return [];
   }
 }
@@ -107,8 +122,11 @@ export function forgetPhoneSeen(person: string | null) {
 }
 export const phoneSeen = (person: string | null, now = Date.now()) => now - (loadSeen()[seenKey(person)] ?? 0) < SEEN_FRESH;
 
+// Written whole or not at all: a stop halfway leaves the old list, not half of one.
 function saveDevices(list: Device[]) {
-  fs.writeFileSync(DEVICES_FILE, JSON.stringify(list, null, 2), { mode: 0o600 });
+  const tmp = `${DEVICES_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, DEVICES_FILE);
 }
 
 /** A phone tells us its device token (on every start: tokens can change) and whether its notifications are on (its
@@ -121,7 +139,7 @@ export function registerDevice(input: { token?: unknown; env?: unknown; name?: u
   const name = typeof input.name === 'string' ? input.name.slice(0, 80) : undefined;
   const off = Array.isArray(input.off) ? NOTIFY_KINDS.filter((k) => (input.off as unknown[]).includes(k)) : [];
   const d: Device = { token, env, person, ...(name ? { name } : {}), at: Date.now(), ...(input.muted === true ? { muted: true } : {}), ...(off.length ? { off } : {}), ...(fcm ? { platform: 'fcm' as const } : {}), ...(more.bundle ? { bundle: more.bundle } : {}), ...(more.project ? { project: more.project } : {}), ...(more.key ? { key: more.key } : {}), ...(more.relay ? { relay: more.relay } : {}) };
-  saveDevices([...loadDevices().filter((x) => x.token !== token), d]);
+  saveDevices([...readDevices().filter((x) => x.token !== token), d]);
   return d;
 }
 
@@ -171,7 +189,8 @@ export async function registerPhone(input: Parameters<typeof registerDevice>[0] 
     }
   }
   // The same phone from before, registered with its token itself (the relay was off or did not serve its app): one entry.
-  if (loadDevices().some((d) => d.token === raw)) saveDevices(loadDevices().filter((d) => d.token !== raw));
+  const before = readDevices();
+  if (before.some((d) => d.token === raw)) saveDevices(before.filter((d) => d.token !== raw));
   const device = registerDevice({ ...input, token: hash }, person, { bundle, project, key, relay });
   return { device, configured: canDeliver(device), ...(problem ? { problem } : {}) };
 }
@@ -184,7 +203,14 @@ export function canDeliver(d: Device): boolean {
 
 /** The phone was unpaired (or Apple says the token is gone). A relay phone is signed off there too. */
 export function removeDevice(token: string) {
-  const list = loadDevices();
+  let list: Device[];
+  try {
+    list = readDevices();
+  } catch (e) {
+    // Kept as it is: the other phones stay in it. Apple or the relay drop a dead token on their side anyway.
+    console.error(`[push] ${(e as Error).message}`);
+    return;
+  }
   const hash = tokenHash(token);
   const gone = list.filter((d) => d.token === token || d.token === token.toLowerCase() || d.token === hash);
   if (!gone.length) return;
@@ -227,14 +253,14 @@ const WHY: Record<string, string> = {
 
 /** The text of a notification: the open question or the done summary, else why the task waits. */
 export function message(task: Task, events = getEvents(task.id)): { title: string; body: string } {
-  const last = [...events].reverse().find((e) => e.kind === 'ask' || e.kind === 'done' || e.kind === 'error');
+  const last = [...events].reverse().find((e) => (e.kind === 'ask' && !isTakeover(e)) || e.kind === 'done' || e.kind === 'error');
   let body = WHY[task.pending ?? ''] ?? 'Needs you';
   if (task.pending === 'ask' && last?.kind === 'ask') body = last.approval && !last.answered && !last.closed ? `${last.approval.label ?? last.question} waits for your passkey` : last.question;
   else if (task.pending === 'done' && last?.kind === 'done') body = `Done: ${last.summary}`;
   else if (task.pending === 'error' && last?.kind === 'error') body = `Error: ${last.text}`;
   else if (task.asking && task.status === 'working') {
     // A card while the agent goes on working (a split proposal, a Mac command): its question.
-    const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed);
+    const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed && !isTakeover(e));
     if (open?.kind === 'ask') body = open.question;
   }
   body = body.replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim();
@@ -246,7 +272,7 @@ export function kindOf(task: Pick<Task, 'pending'>, events: ReturnType<typeof ge
   if (before === 'reminders') return 'reminder';
   if (task.pending === 'done') return 'done';
   if (task.pending === 'error' || task.pending === 'limit') return 'problem';
-  const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed);
+  const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed && !isTakeover(e));
   if (open?.kind === 'ask' && open.approval) return 'approval';
   return 'question';
 }
@@ -257,7 +283,7 @@ export function kindOf(task: Pick<Task, 'pending'>, events: ReturnType<typeof ge
  */
 export type Card = { kind: 'ask'; askId: string; answer?: string; answerLabel?: string } | { kind: 'done' } | null;
 export function cardOf(task: Pick<Task, 'pending' | 'asking'>, events: ReturnType<typeof getEvents>): Card {
-  const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed && !e.deciding);
+  const open = [...events].reverse().find((e) => e.kind === 'ask' && !e.answered && !e.closed && !e.deciding && !isTakeover(e));
   if (open?.kind === 'ask' && (task.pending === 'ask' || task.asking)) {
     const first = open.options.find((o) => o.kind !== 'remind');
     // A card that asks for a written answer gets no one-tap answer: its options are only suggestions.
@@ -417,7 +443,11 @@ async function sendTo(d: Device, payload: object, collapseId: string, type: 'ale
     const other: ApnsEnv = d.env === 'development' ? 'production' : 'development';
     const again = await post(c, other, d.token, payload, collapseId, type);
     if (again.status === 200) {
-      registerDevice({ token: d.token, env: other, name: d.name, muted: d.muted, off: d.off }, d.person);
+      try {
+        registerDevice({ token: d.token, env: other, name: d.name, muted: d.muted, off: d.off }, d.person);
+      } catch (e) {
+        console.error(`[push] ${(e as Error).message}`);
+      }
       return true;
     }
     r = again;
@@ -439,7 +469,13 @@ async function sendViaRelay(d: Device, relay: NonNullable<Device['relay']>, payl
   if (r.ok) return true;
   if (r.gone) removeDevice(d.token);
   // The relay forgot the phone (unused for 90 days): it signs up again at the app's next start.
-  else if (r.unknown) saveDevices(loadDevices().map((x) => (x.token === d.token ? { ...x, relay: undefined } : x)));
+  else if (r.unknown) {
+    try {
+      saveDevices(readDevices().map((x) => (x.token === d.token ? { ...x, relay: undefined } : x)));
+    } catch (e) {
+      console.error(`[push] ${(e as Error).message}`);
+    }
+  }
   console.error(`[push] ${d.name ?? d.token.slice(0, 8)}: relay ${r.status} ${r.reason ?? ''}`.trim());
   return false;
 }
@@ -517,6 +553,20 @@ export async function notifyPerson(person: string, title: string, body: string):
   let sent = await web;
   for (const d of liveDevices().filter((x) => x.person === person && wants(x, 'account'))) {
     if (await sendTo(d, { aps: { alert: { title, body }, sound: 'default' }, open: 'logins' }, 'logins')) sent++;
+  }
+  return sent;
+}
+
+/** A message about one task to one person (a Bot offered to them, handover.ts): a tap opens that task's chat, on the
+ *  phone and in the browser. Not the task's own push (notifyTask goes to whoever its Needs you is for). */
+export async function notifyPersonTask(person: string, taskId: string, title: string, body: string): Promise<number> {
+  title = inLang(person, title);
+  body = inLang(person, body);
+  const web = notifyBrowsers((s) => s.person === person, { title, body, tag: `offer-${taskId}`, taskId });
+  if (!pushConfigured()) return web;
+  let sent = await web;
+  for (const d of liveDevices().filter((x) => x.person === person && wants(x, 'question'))) {
+    if (await sendTo(d, { aps: { alert: { title, body }, sound: 'default', 'thread-id': taskId }, taskId }, `offer-${taskId}`)) sent++;
   }
   return sent;
 }

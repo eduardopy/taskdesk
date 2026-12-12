@@ -33,6 +33,41 @@ test('an idle list is dropped and comes back the same from its file, patches inc
   assert.equal((store.getEvents(t.id).find((e) => e.id === tool.id) as { isError?: boolean }).isError, true);
 });
 
+test('the first event after a partial last line survives a reload', () => {
+  const t = store.createTask({ prompt: 'p', cwd: dir, model: 'm' });
+  const file = path.join(dir, 'data', 'events', `${t.id}.jsonl`);
+  fs.writeFileSync(file, '{"id":');
+  const next = store.addEvent(t.id, { kind: 'assistant', text: 'after restart' });
+  store.sweepEvents(0);
+  assert.deepEqual(store.getEvents(t.id), [next]);
+});
+
+test('a disk-full append can be retried without losing either event on reload', (ctx) => {
+  const t = store.createTask({ prompt: 'p', cwd: dir, model: 'm' });
+  const first = store.addEvent(t.id, { kind: 'assistant', text: 'first' });
+  ctx.mock.method(fs, 'appendFileSync', (file: fs.PathOrFileDescriptor, line: string) => {
+    fs.writeFileSync(file, line.slice(0, 6), { flag: 'a' });
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  }, { times: 1 });
+  const second = store.addEvent(t.id, { kind: 'assistant', text: 'second' });
+  assert.equal(store.writeProblem(), 'disk full');
+  assert.equal(store.flushTasks(), true);
+  store.sweepEvents(0);
+  assert.equal(store.eventsLoaded(t.id), false);
+  assert.deepEqual(store.getEvents(t.id), [first, second]);
+});
+
+test('a complete last event without a newline can still be patched', () => {
+  const t = store.createTask({ prompt: 'p', cwd: dir, model: 'm' });
+  const ask = store.addEvent(t.id, card);
+  const file = path.join(dir, 'data', 'events', `${t.id}.jsonl`);
+  fs.truncateSync(file, fs.statSync(file).size - 1);
+  store.sweepEvents(0);
+  store.patchEvent(t.id, ask.id, { answered: true });
+  store.sweepEvents(0);
+  assert.deepEqual(store.getEvents(t.id), [{ ...ask, answered: true }]);
+});
+
 test('a working task keeps its list in memory', () => {
   const t = store.createTask({ prompt: 'p', cwd: dir, model: 'm' });
   store.addEvent(t.id, { kind: 'assistant', text: 'working' });

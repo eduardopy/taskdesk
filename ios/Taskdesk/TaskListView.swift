@@ -97,7 +97,8 @@ struct TaskListView: View {
     private var todosTab: MainTab { store.issueList != nil ? .issues : .todos }
 
     var body: some View {
-        TabView(selection: $tab) {
+        // The tab bar's own taps go through this binding (a tab switched in code does not): only they tick.
+        TabView(selection: Binding(get: { tab }, set: { t in if t != tab { TabHaptic.tick() }; tab = t })) {
             tasksPage
                 .tabItem { Label(tr("Tasks"), systemImage: "tray") }
                 .badge(store.needsInput.count)
@@ -126,9 +127,9 @@ struct TaskListView: View {
                 .badge(store.brokenLogins > 0 ? Text("!") : nil)
                 .tag(MainTab.settings)
         }
-        .onChange(of: tab) { _, _ in UISelectionFeedbackGenerator().selectionChanged() }
         // A priority task that needs me while I look elsewhere: a banner at the top, on every tab.
         .overlay(alignment: .top) {
+            ZStack(alignment: .top) {
             if let id = headsUp, let t = store.task(id) {
                 PriorityHeadsUp(task: t, open: {
                     headsUp = nil
@@ -139,8 +140,10 @@ struct TaskListView: View {
                 .padding(.horizontal, 12).padding(.top, 4)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
+            }
+            // Only the banner animates with it, not the whole app below it.
+            .animation(.snappy, value: headsUp)
         }
-        .animation(.snappy, value: headsUp)
         .onChange(of: priorityCards, initial: true) { _, keys in noticeCards(keys) }
         .onChange(of: selected) { _, id in if id != nil, id == headsUp { headsUp = nil } }
         // A priority push while the app is open: load the list now (the banner comes from it), not at the next poll.
@@ -297,19 +300,21 @@ struct TaskListView: View {
     private var tasksPage: some View {
         NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: compactColumn) {
             leftPage
+                .animation(.snappy, value: beside)
                 // The list is hidden and shown by our own button in the chat's top bar.
                 .toolbar(removing: .sidebarToggle)
                 // Room for two-line titles; partly folded, the system moves the columns clear of the fold.
                 .navigationSplitViewColumnWidth(min: 320, ideal: 400)
         } detail: {
             rightPage
+                .animation(.snappy, value: beside)
         }
         .navigationSplitViewStyle(.balanced)
-        .animation(.snappy, value: beside)
         // After a decision that left a task (archive, reminder, a sent answer), with Undo where it can be taken back.
         // In the list at the bottom. An open task shows it itself, as a small pill in its title line (TaskDetailView's
         // topic bar), so it never lies over the top bar's buttons or a card's options.
         .overlay(alignment: .bottom) {
+            ZStack(alignment: .bottom) {
             if let f = store.flash, !taskOpen {
                 FlashBar(flash: f, undo: {
                     store.flash = nil
@@ -322,8 +327,9 @@ struct TaskListView: View {
                 .padding(.bottom, 16).padding(.horizontal, 16)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            }
+            .animation(.snappy, value: store.flash)
         }
-        .animation(.snappy, value: store.flash)
     }
 
     /// The left page: the list, or the chat while the browser it opened is on the right page.
@@ -339,9 +345,18 @@ struct TaskListView: View {
                     // Simulator shots: `-demoScrollBots 1` scrolls to the Bots section once it is there.
                     .onChange(of: store.bots.count) { _, n in
                         guard n > 0, UserDefaults.standard.bool(forKey: "demoScrollBots") else { return }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { proxy.scrollTo("bots", anchor: .top) }
+                        guard let first = Self.botGroups(store.bots).first?.name else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { proxy.scrollTo("bots-\(first)", anchor: .top) }
                     }
             })
+                // The list's status (old copy, offline, an error, a slow update) stays out of the rows, so they never move.
+                .safeAreaInset(edge: .bottom, spacing: 0) { statusBar }
+                .task(id: store.updating) {
+                    // "Updating…" only when it takes a while: a quick update shows nothing.
+                    guard store.updating else { if slowUpdate { slowUpdate = false }; return }
+                    try? await Task.sleep(for: .seconds(1))
+                    if store.updating && !Task.isCancelled { slowUpdate = true }
+                }
                 .environment(\.browserBeside, split ? { url in beside = Beside(url: url, fromTask: false) } : nil)
                 .transition(.move(edge: .leading))
         }
@@ -451,18 +466,47 @@ struct TaskListView: View {
         }
     }
 
-    @ViewBuilder private var listRows: some View {
-        if !store.offline, let since = store.staleSince() {
-            StaleNote(since: since).listRowBackground(Color.clear).listRowSeparator(.hidden)
-        } else if store.updating {
-            Label(tr("Updating…"), systemImage: "arrow.triangle.2.circlepath").font(.footnote).foregroundStyle(Palette.inkMuted)
-                .listRowBackground(Color.clear).listRowSeparator(.hidden)
-        } else if store.offline {
-            OfflineNote(since: store.staleSince()).listRowBackground(Color.clear).listRowSeparator(.hidden)
-        } else if let err = store.error {
-            Label(err, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(Palette.danger)
-                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+    /// "Updating…" waited a second: the update is slow enough to say so.
+    @State private var slowUpdate = false
+
+    /// What the status bar says (nil: nothing); one value, so the bar fades between them instead of jumping.
+    private enum Status: Equatable { case stale(Date), updating, offline(Date?), error(String) }
+    private var status: Status? {
+        // The shadow rows say it already; the list's bar at the bottom shows the note after a decision instead.
+        if store.shadowing || (store.flash != nil && !taskOpen) { return nil }
+        if !store.offline, let since = store.staleSince() { return .stale(since) }
+        if store.updating { return slowUpdate ? .updating : nil }
+        if store.offline { return .offline(store.staleSince()) }
+        if let err = store.error { return .error(err) }
+        return nil
+    }
+
+    /// The list's status above the tab bar, over the list's end (a safe area inset): it never pushes the rows.
+    private var statusBar: some View {
+        ZStack {
+            switch status {
+            case .stale(let since)?: StaleNote(since: since).transition(.opacity)
+            case .updating?:
+                Label(tr("Updating…"), systemImage: "arrow.triangle.2.circlepath").font(.footnote).foregroundStyle(Palette.inkMuted)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Palette.surfaceStrong, in: Capsule())
+                    .transition(.opacity)
+            case .offline(let since)?: OfflineNote(since: since).transition(.opacity)
+            case .error(let err)?:
+                Label(err, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(Palette.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Palette.surfaceStrong, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .transition(.opacity)
+            case nil: EmptyView()
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.bottom, status == nil ? 0 : 8)
+        .animation(.snappy, value: status)
+    }
+
+    @ViewBuilder private var listRows: some View {
         if list.isEmpty && store.loaded && !store.updating {
             Text(empty).font(.subheadline).foregroundStyle(Palette.inkFaint).frame(maxWidth: .infinity).padding(.vertical, 40)
                 .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -482,8 +526,8 @@ struct TaskListView: View {
         } else {
             let rest = unpinned(store.list(section))
             if !rest.isEmpty {
-                if pins.isEmpty { Section { ForEach(rest) { t in row(t) }; archiveMore } }
-                else { Section { ForEach(rest) { t in row(t) }; archiveMore } header: { listHead(tr("Tasks"), rest.count) } }
+                // One section, with a head only under Pinned: it is never made anew when the pins come or go.
+                Section { ForEach(rest) { t in row(t) }; archiveMore } header: { if !pins.isEmpty { listHead(tr("Tasks"), rest.count) } }
             }
             if section == .archived {
                 // The archive comes in pages (Store.loadArchive): the first when it opens, the next at its end.
@@ -502,11 +546,12 @@ struct TaskListView: View {
         }
     }
 
-    /// Active: what needs me on top, what works below it, each under a small head. With nothing working it is the old
-    /// Needs you list (no heads).
+    /// Active: what needs me on top, what works below it, each under a small head. Needs you is one section in one
+    /// place whether or not something works (a task that starts or stops never makes it anew); while something works
+    /// and nothing needs me it says so.
     @ViewBuilder private var nowRows: some View {
         let needs = unpinned(store.needsInput), working = unpinned(store.working)
-        if !working.isEmpty {
+        if !needs.isEmpty || !working.isEmpty {
             Section {
                 ForEach(needs) { t in row(t) }
                 if needs.isEmpty && store.loaded {
@@ -515,9 +560,9 @@ struct TaskListView: View {
                         .listRowBackground(Palette.surface)
                 }
             } header: { listHead(tr("Needs you"), needs.count) }
+        }
+        if !working.isEmpty {
             Section { ForEach(working) { t in row(t) } } header: { listHead(tr("Working"), working.count) }
-        } else if !needs.isEmpty {
-            Section { ForEach(needs) { t in row(t) } } header: { listHead(tr("Needs you"), needs.count) }
         }
         botRows
     }
@@ -527,7 +572,7 @@ struct TaskListView: View {
     @ViewBuilder private var botRows: some View {
         let bots = store.me?.caps?.bots == true ? store.bots : []
         let groups = Self.botGroups(bots)
-        ForEach(Array(groups.enumerated()), id: \.element.name) { i, g in
+        ForEach(groups, id: \.name) { g in
             let key = g.name.isEmpty ? "Bots" : g.name
             let folded = foldedBotGroups.split(separator: "|").contains { $0 == key }
             Section {
@@ -560,7 +605,8 @@ struct TaskListView: View {
                 .accessibilityLabel(folded ? tr("Bots: {name}, {n}, folded", ["name": Self.groupName(key), "n": g.bots.count]) : tr("Bots: {name}, {n}", ["name": Self.groupName(key), "n": g.bots.count]))
                 .accessibilityHint(folded ? tr("Shows the group") : tr("Folds the group"))
             }
-            .id(i == 0 ? "bots" : "bots-\(g.name)")
+            // One id per group whatever its place: a group that comes first is not made anew.
+            .id("bots-\(g.name)")
         }
     }
 
@@ -637,8 +683,10 @@ struct TaskListView: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
         }
+        // Each to-do's heading worked out once, not once per heading.
+        let bucketOf = Dictionary(rows.map { ($0.id, byPrio ? TodoRules.prioBucket($0.priority) : TodoRules.bucket($0.due, now: now)) }, uniquingKeysWith: { a, _ in a })
         ForEach(byPrio ? TodoRules.prioBuckets : TodoRules.buckets, id: \.self) { b in
-            let inB = rows.filter { (byPrio ? TodoRules.prioBucket($0.priority) : TodoRules.bucket($0.due, now: now)) == b }
+            let inB = rows.filter { bucketOf[$0.id] == b }
             if !inB.isEmpty {
                 let folded = foldedBuckets.split(separator: "|").contains { $0 == b }
                 Button {
@@ -863,7 +911,7 @@ struct TaskListView: View {
         // The list's selection opens it: in the detail column, or pushed over the list on one page.
         return Group {
             // A link with the task's id as its value: the split view's list selection (a chevron only on one page).
-            NavigationLink(value: t.id) { TaskRow(task: t, owner: store.teammate(t), unread: store.isUnread(t)) }
+            NavigationLink(value: t.id) { TaskRow(task: t, owner: store.rowOwner(t), unread: store.isUnread(t)).equatable() }
         }
             .listRowBackground(rowCard(t.id))
             .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 14))
@@ -958,26 +1006,37 @@ func tomorrowMorning() -> Double {
 
 /// A row of the task list: a status mark, the title with a short time, and one line of what it waits for or does
 /// now. The folder, the Linear key and the place show in the task itself, not here.
-struct TaskRow: View {
+/// Equatable on what it shows (`.equatable()` in the list): a redraw of the list redraws only the rows that changed.
+struct TaskRow: View, Equatable {
     let task: TaskItem
-    /// A teammate's task on a shared server: whose it is.
+    /// A shared server: whose task it is (every row while Everyone is picked, else a teammate's).
     var owner: PersonItem?
     /// News the person has not seen (web/unread.ts): the title is heavier.
     var unread = false
+    /// The priority as of when the row was made (it ends with the clock), part of `==`.
+    private let priority: Bool
+
+    init(task: TaskItem, owner: PersonItem? = nil, unread: Bool = false) {
+        self.task = task
+        self.owner = owner
+        self.unread = unread
+        priority = task.isPriority
+    }
 
     var body: some View {
         let kind = RowStatus.kind(task.rowInput)
         let text = task.rowText
+        let title = task.rowTitle
         let since = task.busy && task.placeWait == nil ? task.turnStartedAt : nil
         // One line, like the desktop sidebar: the icon, the title, a robot glyph for a Bot, then the run time while it works.
         HStack(alignment: .center, spacing: 12) {
             RowMark(mark: RowStatus.mark(task.rowInput))
             if let owner { OwnerBadge(person: owner, showName: false) }
-            if task.isPriority {
+            if priority {
                 Image(systemName: "bolt.fill").font(.footnote.weight(.bold)).foregroundStyle(Palette.priority)
                     .padding(.trailing, -6).accessibilityHidden(true)
             }
-            Text(task.rowTitle).font(.body.weight(unread ? .heavy : .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+            Text(title).font(.body.weight(unread ? .heavy : .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
             Spacer(minLength: 4)
             if task.priority?.until != nil { PriorityLeft(task: task) }
             if let since {
@@ -986,16 +1045,17 @@ struct TaskRow: View {
             if task.bot != nil { RobotMark().frame(width: 20, alignment: .trailing) }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel((task.isPriority ? tr("Priority") + ", " : "") + "\(task.rowTitle), \(text)" + (task.bot != nil ? ", Bot" : ""))
+        .accessibilityLabel((priority ? tr("Priority") + ", " : "") + "\(title), \(text)" + (task.bot != nil ? ", Bot" : ""))
         .accessibilityValue(kind == .work ? tr("working") : "")
     }
 }
 
-/// How long a working task's turn has run (12m 04s), ticking once a second.
+/// How long a working task's turn has run (12m 04s), ticking once a second. The ticks fall on whole seconds of the
+/// clock, so every row's time steps at the same moment, not each on the second it was first drawn.
 struct RunTime: View {
     let since: Double
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+        TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: Date().timeIntervalSinceReferenceDate.rounded(.up)), by: 1)) { ctx in
             let s = max(0, Int(ctx.date.timeIntervalSince1970 - since / 1000))
             Text(s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m \(String(format: "%02d", s % 60))s" : "\(s / 3600)h \(s % 3600 / 60)m")
                 .font(.caption.monospacedDigit()).foregroundStyle(Palette.inkFaint).lineLimit(1)
@@ -1017,24 +1077,79 @@ enum RowWave {
     }
 }
 
+/// Three waving dots: the app's one sign that an agent works (a task row's mark, the chat's Working line). The wave runs
+/// on the wall clock, not on each view's own start, so every working sign waves in step (web `RowMark`: 1.6 s, a dot
+/// every 0.2 s).
+/// Core Animation draws it (a repeating animation per dot), so no view body runs while it waves: each dot waits until
+/// its next start on the wall clock (`RowWave.wait`), then goes up and down for ever. Reduce Motion: still dots.
+struct WorkWave: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<3, id: \.self) { i in WaveDot(dot: i, still: reduceMotion) }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+extension RowWave {
+    /// Seconds from `t` until dot `dot` starts its next rise (its level is 0 then), on the same clock as `level`.
+    static func wait(at t: Double, dot: Int) -> Double {
+        let period = 1.6
+        var w = (Double(dot) * 0.2 - t).truncatingRemainder(dividingBy: period)
+        if w < 0 { w += period }
+        return w
+    }
+}
+
+/// One dot of the wave: up 3 pt and fully opaque at the top, 0.3 at the bottom.
+private struct WaveDot: View {
+    let dot: Int
+    let still: Bool
+    @State private var up = false
+    @State private var wait = 0.0
+
+    var body: some View {
+        // Reduce Motion: the wave stands still at one moment (the levels of the clock's start).
+        let w = still ? RowWave.level(at: 0, dot: dot) : (up ? 1 : 0)
+        Circle().fill(Palette.live).frame(width: 5, height: 5)
+            .offset(y: -3 * w).opacity(0.3 + 0.7 * w)
+            // Only the dot's own offset and opacity animate, never the row around it.
+            .animation(still ? nil : .easeInOut(duration: 0.8).repeatForever(autoreverses: true).delay(wait), value: up)
+            .onAppear { start() }
+            .onDisappear { stop() }
+            .onChange(of: still) { _, s in if s { stop() } else { start() } }
+    }
+
+    private func start() {
+        guard !still else { return }
+        wait = RowWave.wait(at: Date().timeIntervalSinceReferenceDate, dot: dot)
+        guard up else { up = true; return }
+        // Still up from before (no onDisappear came): down first, then up again in the next turn, so a new animation starts.
+        stop()
+        DispatchQueue.main.async {
+            guard !still else { return }
+            wait = RowWave.wait(at: Date().timeIntervalSinceReferenceDate, dot: dot)
+            up = true
+        }
+    }
+
+    /// Back to the bottom without an animation (a row scrolled out of sight starts again in step when it comes back).
+    private func stop() {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { up = false }
+    }
+}
+
 struct RowMark: View {
     let mark: RowStatus.Mark
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
             if mark == .working {
-                // The wave runs on the wall clock, not on each row's own start, so every working row waves in step
-                // (web `RowMark`: 1.6 s, a dot every 0.2 s).
-                TimelineView(.animation(paused: reduceMotion)) { ctx in
-                    HStack(spacing: 3) {
-                        ForEach(0..<3, id: \.self) { i in
-                            let w = RowWave.level(at: ctx.date.timeIntervalSinceReferenceDate, dot: i)
-                            Circle().fill(Palette.live).frame(width: 5, height: 5)
-                                .offset(y: -3 * w).opacity(0.3 + 0.7 * w)
-                        }
-                    }
-                }
+                WorkWave()
             } else {
                 let (icon, color) = style
                 Image(systemName: icon).font(.system(size: 20, weight: .medium)).foregroundStyle(color)
@@ -1400,5 +1515,17 @@ struct WhoFilter: View {
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
+    }
+}
+
+/// The tick of a tab tapped in the tab bar; one generator, kept ready for the next tap.
+@MainActor
+enum TabHaptic {
+    private static var generator: UISelectionFeedbackGenerator?
+    static func tick() {
+        let g = generator ?? UISelectionFeedbackGenerator()
+        generator = g
+        g.selectionChanged()
+        g.prepare()
     }
 }

@@ -12,7 +12,7 @@ import path from 'node:path';
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'td-pair-'));
 process.env.TASKDESK_DATA = data;
 delete process.env.TASKDESK_MOBILE;
-const { pairLink, mobileToken, mobileTokenFor, mobileHandler, MOBILE_PORT } = await import('./mobile.ts');
+const { pairLink, pairReply, mobileToken, mobileTokenFor, mobileHandler, MOBILE_PORT } = await import('./mobile.ts');
 const { LOCAL_CTX } = await import('./ctx.ts');
 const { reloadPeople } = await import('./people.ts');
 const { Router } = await import('./routes/router.ts');
@@ -127,7 +127,7 @@ describe('pairing link', () => {
       });
       assert.equal(ann?.status, 200);
       assert.equal(ann?.cache, 'no-store');
-      assert.deepEqual(ann?.body, { url: `taskdesk://pair?host=${HOST}&port=${MOBILE_PORT}&token=${mobileTokenFor('ann')}`, host: HOST, port: MOBILE_PORT });
+      assert.deepEqual(ann?.body, { url: `taskdesk://pair?host=${HOST}&port=${MOBILE_PORT}&token=${mobileTokenFor('ann')}`, host: HOST, port: MOBILE_PORT, mesh: false });
       assert.equal(nobody?.status, 403);
       assert.deepEqual(nobody?.body, { error: 'Forbidden' });
       for (const t of [mobileTokenFor('ann'), mobileTokenFor('bob'), mobileToken()]) assert.ok(!log.includes(t), 'a token in the log');
@@ -136,6 +136,39 @@ describe('pairing link', () => {
       assert.equal((await viaRoute(ctxOf('ann'), 'GET', '/api/mobile/pair/x')).status, 404);
     } finally {
       delete process.env.TASKDESK_MOBILE_HOST;
+      setPeople(false);
+    }
+  });
+
+  test('pairReply: the Taskdesk network pairs without Tailscale; refusals stay refusals', () => {
+    const link = { ok: true as const, url: 'taskdesk://pair?host=100.64.0.1&port=5272&token=t', host: '100.64.0.1', port: 5272 };
+    const noTs = { ok: false as const, status: 503, error: 'Tailscale is not running on this machine, so the phone cannot reach it.' };
+    const forbidden = { ok: false as const, status: 403, error: 'Forbidden' };
+    const off = { ok: false as const, status: 409, error: 'off' };
+    assert.deepEqual(pairReply(link, false), { status: 200, body: { url: link.url, host: link.host, port: 5272, mesh: false } });
+    // Both networks: the link stays, and the web offers the phone join code first.
+    assert.deepEqual(pairReply(link, true), { status: 200, body: { url: link.url, host: link.host, port: 5272, mesh: true } });
+    // Taskdesk network only: no 503, no link and no token.
+    assert.deepEqual(pairReply(noTs, true), { status: 200, body: { mesh: true } });
+    assert.deepEqual(pairReply(noTs, false), { status: 503, body: { error: noTs.error } });
+    assert.deepEqual(pairReply(forbidden, true), { status: 403, body: { error: 'Forbidden' } });
+    assert.deepEqual(pairReply(off, true), { status: 409, body: { error: 'off' } });
+  });
+
+  test('the route on a Taskdesk network server without Tailscale: mesh, no token', async () => {
+    process.env.TASKDESK_MOBILE_HOST = 'not-tailscale';
+    process.env.TASKDESK_MESH_CONTROL = 'https://mesh.example.com';
+    process.env.TASKDESK_MESH_NAME = 'taskdesk.mesh.internal';
+    setPeople(true);
+    try {
+      const ann = await viaRoute(ctxOf('ann'));
+      assert.equal(ann.status, 200);
+      assert.deepEqual(ann.body, { mesh: true });
+      assert.equal((await viaRoute(LOCAL_CTX)).status, 403);
+    } finally {
+      delete process.env.TASKDESK_MOBILE_HOST;
+      delete process.env.TASKDESK_MESH_CONTROL;
+      delete process.env.TASKDESK_MESH_NAME;
       setPeople(false);
     }
   });

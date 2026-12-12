@@ -14,6 +14,9 @@ import { InstallList } from './TourInstall.tsx';
 import { useT, useTN } from './i18n.ts';
 import { Button, Card } from './ui.tsx';
 import { buttonClass } from './ui/classes.ts';
+import { Button as UiButton } from './components/ui/button.tsx';
+import { Input } from './components/ui/input.tsx';
+import { TourMore } from './TourChoice.tsx';
 
 /** Sent by the tour on Enter while the list of models is open. */
 export const TOUR_MODEL_NEXT = 'tour-model-next';
@@ -98,15 +101,35 @@ export function ConnectModel({ server, shared, admin = false, claudeInstalled, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pick, sel]);
 
+  const localPollSeq = useRef(0);
+  const localPollInFlight = useRef(false);
   useEffect(() => {
-    if (pick !== 'local' || !local) return;
-    const t = setInterval(() => {
+    const localId = local?.id;
+    if (pick !== 'local' || !localId || local?.ready) return;
+    const poll = () => {
+      if (localPollInFlight.current) return;
+      const seq = ++localPollSeq.current;
+      localPollInFlight.current = true;
       api.providers()
-        .then(({ providers }) => setLocal(providers.find((p) => p.id === local.id) ?? local))
-        .catch(() => {});
-    }, 3000);
-    return () => clearInterval(t);
-  }, [pick, local]);
+        .then(({ providers }) => {
+          if (seq !== localPollSeq.current) return;
+          const next = providers.find((p) => p.id === localId);
+          if (!next) return;
+          setLocal(next);
+          if (next.ready) onConnected();
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (seq === localPollSeq.current) localPollInFlight.current = false;
+        });
+    };
+    const t = setInterval(poll, 3000);
+    return () => {
+      clearInterval(t);
+      localPollSeq.current++;
+      localPollInFlight.current = false;
+    };
+  }, [pick, local?.id, local?.ready, onConnected]);
 
   const begin = async (
     provider: Exclude<BrowserProvider, 'github'>,
@@ -167,6 +190,7 @@ export function ConnectModel({ server, shared, admin = false, claudeInstalled, o
       const p = await ensure(kind);
       const st = await api.setProviderKey(p.id, key.trim());
       setNote(st.ready ? tr('Key saved. Checking your connection…') : st.status);
+      if (st.ready) onConnected();
     } catch (e) {
       setNote((e as Error).message);
     } finally {
@@ -265,7 +289,9 @@ export function ConnectModel({ server, shared, admin = false, claudeInstalled, o
           ) : (
             <>
               <p className="tm-note">{tr('Install {name} on this computer, then return here to sign in.', { name: tr(c.label) })}</p>
-              <a className={buttonClass("outline", "sm")} href={INSTALL_LINKS[needsInstall]} target="_blank" rel="noreferrer" data-here="">{tr('Installation instructions')}</a>
+              <UiButton asChild variant="outline" size="sm" className={buttonClass("outline", "sm")}>
+                <a href={INSTALL_LINKS[needsInstall]} target="_blank" rel="noreferrer" data-here="">{tr('Installation instructions')}</a>
+              </UiButton>
             </>
           )}
         </>
@@ -302,8 +328,7 @@ export function ConnectModel({ server, shared, admin = false, claudeInstalled, o
               onRetry={reset}
             />
           )}
-          <details className="tm-alternatives">
-            <summary>{tr('Other ways to sign in')}</summary>
+          <TourMore summary={tr('Other ways to sign in')}>
             <div className="tm-actions">
               {pick === 'claude' && (
                 <>
@@ -318,14 +343,16 @@ export function ConnectModel({ server, shared, admin = false, claudeInstalled, o
                 {tr('Use a terminal')}
               </Button>
             </div>
-          </details>
+          </TourMore>
         </>
       )}
 
       {pick === 'openrouter' && canAuthorizeOpenRouter && (
         <div className="tm-actions">
           {openRouterUrl ? (
-            <a className={buttonClass("primary")} href={openRouterUrl} target="_blank" rel="noreferrer" data-here="">{tr('Open sign-in page')}</a>
+            <UiButton asChild variant="default" className={buttonClass("primary")}>
+              <a href={openRouterUrl} target="_blank" rel="noreferrer" data-here="">{tr('Open sign-in page')}</a>
+            </UiButton>
           ) : (
             <Button variant="primary" disabled={busy} onClick={() => void authorizeOpenRouter()}>{tr('Sign in with OpenRouter')}</Button>
           )}
@@ -335,24 +362,25 @@ export function ConnectModel({ server, shared, admin = false, claudeInstalled, o
       )}
 
       {pick === 'openrouter' && (
-        <details className="tm-alternatives" open={!canAuthorizeOpenRouter || undefined}>
-          <summary>{canAuthorizeOpenRouter ? tr('Other ways to sign in') : tr('Connect an API key')}</summary>
+        <TourMore key={String(canAuthorizeOpenRouter)} defaultOpen={!canAuthorizeOpenRouter} summary={canAuthorizeOpenRouter ? tr('Other ways to sign in') : tr('Connect an API key')}>
           <div className="tm-actions">
-            <a className={buttonClass("outline", "sm")} href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer" data-here="">{tr('Get an API key')}</a>
+            <UiButton asChild variant="outline" size="sm" className={buttonClass("outline", "sm")}>
+              <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer" data-here="">{tr('Get an API key')}</a>
+            </UiButton>
             {server && !shared && <Button size="sm" disabled={busy || !!term} onClick={enterKeyInTerminal}>{tr('Use a terminal')}</Button>}
           </div>
           {(!server || shared) && (
             <form className="tm-row" onSubmit={(e) => { e.preventDefault(); void saveKey('openrouter'); }}>
-              <input type="password" value={key} onChange={(e) => setKey(e.target.value)} aria-label={tr('API key')} placeholder={tr('OpenRouter API key')} spellCheck={false} autoComplete="off" />
+              <Input type="password" value={key} onChange={(e) => setKey(e.target.value)} aria-label={tr('API key')} placeholder={tr('OpenRouter API key')} spellCheck={false} autoComplete="off" />
               <Button type="submit" disabled={busy || !key.trim()}>{tr('Save key')}</Button>
             </form>
           )}
-        </details>
+        </TourMore>
       )}
 
       {pick === 'codex' && keyForm && (
         <form className="tm-row" onSubmit={(e) => { e.preventDefault(); void saveKey('codex'); }}>
-          <input type="password" value={key} onChange={(e) => setKey(e.target.value)} aria-label={tr('API key')} placeholder={tr('OpenAI API key')} spellCheck={false} autoComplete="off" />
+          <Input type="password" value={key} onChange={(e) => setKey(e.target.value)} aria-label={tr('API key')} placeholder={tr('OpenAI API key')} spellCheck={false} autoComplete="off" />
           <Button type="submit" disabled={busy || !key.trim()}>{tr('Save key')}</Button>
         </form>
       )}

@@ -19,7 +19,7 @@ Everything below is the boundary around the agents: who can reach Taskdesk, and 
 More about each:
 
 - **Tailscale only.** The web UI and the API are only on the private network, never on a public address (the public ports, 22, 443, 3478/udp and 41642/udp, belong to the network itself, or to SSH). They go through `tailscale serve`; a request that starts on the server itself (no forwarded Tailscale login, or one of the server's own addresses) acts as nobody and gets 403, so a local process cannot act as a person. Agents reach Taskdesk only through their own task's MCP endpoint on `127.0.0.1` with a token per task. Do not use Tailscale Funnel for Taskdesk.
-- **The Taskdesk network** ([mesh.md](mesh.md), optional) replaces the Tailscale account with the server's own Headscale. Then the server does listen publicly, but only Headscale (control and relay, 443/tcp, 3478/udp); the web UI and the API stay behind the network's node and its `tailscale serve`, with the same identity rule. People's devices reach only the server, never each other; a join code is one device for 30 minutes, made only by the person's own click or by root.
+- **The Taskdesk network** ([mesh.md](mesh.md), optional) replaces the Tailscale account with the server's own Headscale. Then the server does listen publicly, but only Headscale (control and relay, 443/tcp, 3478/udp) and the sign-in address (8444/tcp, the same certificate): it takes only a provider's answer to a sign-in Taskdesk started in the last 15 minutes (matched by its state, single use, the kit checks PKCE again), a Google sign-in page with its 15-minute ticket and OpenRouter's answer, each only in the browser that opened the sign-in's single-use start link (an HttpOnly cookie), so a forwarded provider link cannot put someone else's account into your connector; everything else is 404 and no identity header counts there. The web UI and the API stay behind the network's node and its `tailscale serve`, with the same identity rule. People's devices reach only the server, never each other; a join code is one device for 30 minutes, made only by the person's own click or by root.
 - **Published pages** (optional, on a server with the Taskdesk network): a page an agent showed with `widget` can be made public by the person's own click (Publish in its full screen; agents cannot publish). Anyone with its link opens it in any browser. They are served by their own unit, `taskdesk-pages.service` (`server/pagesd.ts`, set up by `scripts/server/pages.sh`), on the server's public address on port 8443 with the network's certificate. It serves only `/p/<key>/` and `/p/<key>/v<n>` (the key is 128 random bits), sees only the published folder (the rest of `/srv/taskdesk` and `/home` are hidden from it), gets no secrets, and sends each page with a sandbox CSP without `allow-same-origin`, no referrer and noindex. Unpublish (or deleting the task) deletes every version. The web UI and the API stay behind the network as before.
 - **Incognito tasks** (multiplayer server) run in a box of their own: an empty home, their own uid, no `/home`, `/opt`, `/var`, `/run`, `/usr/local`, no localhost and no tailnet, no connectors, no Taskdesk tools, no memory or CLAUDE.md. Deleting the task deletes the box.
 - **The iPhone listener** binds to the Tailscale address only, needs a bearer token and allows a fixed list of calls (no terminals, commands, accounts or settings).
@@ -46,9 +46,11 @@ Taskdesk's own vaults ([passwords.md](passwords.md)) are the default; 1Password,
 
 The full threat model is in [logins.md](logins.md).
 
-## Protected connectors
+## Connectors that ask you
 
-A protected connector (Google, Microsoft) keeps its sign-in only in your iPhone's Keychain. Every task that wants to use it needs your Face ID approval (read only, or with writing). The approval mints a short-lived access token that stays in the service's memory and is gone at the end of the approval or on a restart. Every call is logged on the phone.
+Every connector has a level, as passwords do: Fills at once, Asks you, Never for agents ([kit/docs/connectors.md](../kit/docs/connectors.md) "Levels"). "Never for agents" takes it from every session and the gateway refuses its calls; only the person sets a level, never an agent.
+
+A Google or Microsoft connector at "Asks you" keeps its sign-in only in your phone's keychain (iPhone Keychain, Android Keystore). Every task that wants to use it needs your Face ID or fingerprint approval (read only, or with writing). The approval mints a short-lived access token that stays in the service's memory and is gone at the end of the approval or on a restart. Every call is logged on the phone.
 
 ## Sensitive sites
 
@@ -71,7 +73,7 @@ Taskdesk itself sends **no telemetry** and no analytics. The desktop app does no
 | GitHub's public API | the version check: how far the running code is behind the newest release (at most twice an hour; `TASKDESK_VERSION_CHECK=off`). Also the star prompt: only when you click Star, with your own `gh` login |
 | OpenRouter, Anthropic, OpenAI, Google (public pages and lists) | price lists for the Usage page: OpenRouter's public model list and the vendors' public pricing pages, every 12 hours (`TASKDESK_PRICES=off`). No account data is sent |
 | OpenRouter, OpenAI | voice messages: the audio goes to the transcription models with the person's own OpenRouter key (Voxtral) and an OpenAI key; turn voice input off in Settings › Behavior |
-| Google, Microsoft | only for protected connectors: the token exchange at sign-in and approval |
+| Google, Microsoft | only for connectors that ask you: the token exchange at sign-in and approval |
 | WhatsApp | only when you link a WhatsApp number (the WhatsApp chat). It uses the unofficial Baileys library, which WhatsApp does not allow: a linked number can be banned. Use a number you can lose. |
 | Hugging Face, npm, Homebrew, apt | at install time: the dictation models, packages |
 

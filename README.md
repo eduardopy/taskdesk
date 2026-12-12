@@ -13,9 +13,8 @@
 <p align="center">
   <a href="https://github.com/taskdeskdev/taskdesk/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/taskdeskdev/taskdesk/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
-  <a href="https://github.com/taskdeskdev/taskdesk/releases"><img alt="Release" src="https://img.shields.io/github/v/tag/taskdeskdev/taskdesk?filter=v*&label=release"></a>
+  <a href="https://github.com/taskdeskdev/taskdesk/releases/latest"><img alt="Latest stable release" src="https://img.shields.io/github/v/release/taskdeskdev/taskdesk?label=stable&color=brightgreen"></a>
   <img alt="Runs on Linux, Windows, macOS, iOS and Android" src="https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20iOS%20%7C%20Android-lightgrey">
-  <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-yellow">
 </p>
 
 <p align="center">
@@ -102,7 +101,7 @@ From source on a Mac: `git clone https://github.com/taskdeskdev/taskdesk.git && 
 | macOS | [Apple silicon](https://github.com/taskdeskdev/taskdesk/releases/download/desktop/Taskdesk-arm64.dmg) or [Intel](https://github.com/taskdeskdev/taskdesk/releases/download/desktop/Taskdesk-x64.dmg) (one download each, about 220 MB), updates itself. Carries Taskdesk itself: it runs on this computer with nothing else to install, or connects to your server. `./scripts/install.sh` builds the app of a checkout instead. |
 | Windows | [TaskdeskSetup.exe](https://github.com/taskdeskdev/taskdesk/releases/download/desktop/TaskdeskSetup.exe), updates itself. Connects to your server. |
 | Linux desktop | [Taskdesk-x86_64.AppImage](https://github.com/taskdeskdev/taskdesk/releases/download/desktop/Taskdesk-x86_64.AppImage) (also [arm64](https://github.com/taskdeskdev/taskdesk/releases/download/desktop/Taskdesk-aarch64.AppImage)), updates itself; or [.deb](https://github.com/taskdeskdev/taskdesk/releases/download/desktop/taskdesk_amd64.deb) / [.rpm](https://github.com/taskdeskdev/taskdesk/releases/download/desktop/taskdesk-x86_64.rpm). Carries Taskdesk itself (it runs while the app is open), or connects to your server. |
-| iPhone and iPad | Public beta on [TestFlight](https://testflight.apple.com/join/5MjGPRa6), with a demo to try it without a Taskdesk. Push notifications from your own Taskdesk come end-to-end encrypted through our [push relay](push-relay/README.md); or build it yourself with Xcode ([docs/iphone.md](docs/iphone.md)). |
+| iPhone and iPad | [App Store](https://apps.apple.com/app/id6838464799) (plus a [beta on TestFlight](https://testflight.apple.com/join/5MjGPRa6)), with a demo to try it without a Taskdesk. Push notifications from your own Taskdesk come end-to-end encrypted through our [push relay](push-relay/README.md); or build it yourself with Xcode ([docs/iphone.md](docs/iphone.md)). |
 | Android | Google Play (coming soon): every feature of the iPhone app, the server browser's live view included. Until then testers get it through our internal test on Google Play (ask us in an [issue](https://github.com/taskdeskdev/taskdesk/issues)), or build it yourself ([SETUP.md](SETUP.md#6b1-android-app-optional), [docs/android.md](docs/android.md)). |
 
 ## What it does
@@ -174,6 +173,8 @@ Found a bug or want a feature? Open an [issue](https://github.com/taskdeskdev/ta
 `TASKDESK_INSTALL_HERE=1 ./scripts/install.sh` runs your checkout, `pnpm watch` rebuilds the UI on save,
 `pnpm typecheck && pnpm test` before you commit. See [CONTRIBUTING.md](CONTRIBUTING.md). Questions and ideas:
 [Discussions](https://github.com/taskdeskdev/taskdesk/discussions). Security issues: [SECURITY.md](SECURITY.md).
+
+If Taskdesk is useful to you, a star helps other people find it.
 
 ## License
 

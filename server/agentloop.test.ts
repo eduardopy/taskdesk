@@ -120,7 +120,7 @@ test('a turn with tool calls: writes a file, streams text, reports usage, saves 
   // Usage ids are unique per call, also when the API repeats its id.
   assert.equal(new Set(usage.map((u) => u.id)).size, 3);
   assert.equal(first.req.messages[0].role, 'system');
-  assert.deepEqual(first.req.tools!.map((t) => t.function.name), ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'mcp__taskdesk__set_title']);
+  assert.deepEqual(first.req.tools!.map((t) => t.function.name), ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'TodoWrite', 'mcp__taskdesk__set_title']);
   // The tool results went back with their call ids.
   const second = s.seen[1].req.messages;
   assert.deepEqual(second.filter((m) => m.role === 'tool').map((m) => (m as { tool_call_id: string }).tool_call_id), ['call_1_0', 'call_1_1']);

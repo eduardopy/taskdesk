@@ -24,7 +24,8 @@ struct VaultView: View {
     @State private var addLabel = ""
     /// The sign-in waits until the add sheet is gone: iOS does not show the provider's page while a sheet closes.
     @State private var pendingAdd: (provider: VaultProvider, write: Bool, label: String)?
-    private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+    /// A load is under way: the 3-second poll skips its turn instead of piling up requests behind a slow one.
+    @State private var loading = false
     /// Reload only while this page is on screen: under Passwords (pushed from here) the 3 s reload kept re-drawing
     /// the navigation stack the person was tapping in.
     @State private var onScreen = false
@@ -75,10 +76,10 @@ struct VaultView: View {
                         }
                         .disabled(busy != nil)
                     }
-                } header: { Text(tr("Protected accounts")) } footer: {
+                } header: { Text(tr("Connectors that ask you")) } footer: {
                     Text(page.providers.isEmpty
-                        ? tr("Taskdesk on the server has no sign-in set up for protected accounts yet.")
-                        : tr("Each one is a connector like the others, with all its tools. The sign-in stays on this phone, behind {biometry}; every task needs your approval here first.", ["biometry": Biometry.name]))
+                        ? tr("Taskdesk on the server has no sign-in set up for Google or Microsoft connectors that ask you yet. An admin can add a Google client in Taskdesk › Connectors.")
+                        : tr("Google and Microsoft connectors at the level “Asks you”: all their tools, but the sign-in stays on this phone, behind {biometry}; every task needs your approval here first.", ["biometry": Biometry.name]))
                 }
                 let past = page.grants.filter { $0.state != "pending" && $0.state != "active" }.prefix(10)
                 if !past.isEmpty {
@@ -91,10 +92,17 @@ struct VaultView: View {
         .navigationTitle(tr("Protected"))
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
-        .task { await load() }
+        // Reads again every 3 s while the page is open: a loop in .task (ends with the page), not a Timer.publish kept in
+        // the view, which started over each time the parent drew it again.
+        .task {
+            await load()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                if onScreen && !loading { await load(quiet: true) }
+            }
+        }
         .onAppear { onScreen = true }
         .onDisappear { onScreen = false }
-        .onReceive(timer) { _ in if onScreen { Task { await load(quiet: true) } } }
         .confirmationDialog(tr("Remove {name}?", ["name": confirmRemove?.email ?? ""]), isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }), titleVisibility: .visible) {
             Button(tr("Remove"), role: .destructive) { if let a = confirmRemove { Task { await remove(a) } } }
         } message: { Text(tr("The sign-in is deleted from this phone and agents can no longer ask for it. To revoke it at the provider too, remove Taskdesk in the account's app permissions.")) }
@@ -129,6 +137,7 @@ struct VaultView: View {
     private func accountLine(_ a: VaultAccount) -> String {
         if a.connector == nil { return "\(a.email) · " + tr("from before connectors: add it again") }
         if !VaultKeychain.has(a) { return "\(a.email) · " + tr("sign-in not on this phone: add it again") }
+        if a.off == true { return "\(a.email) · " + tr("Never for agents") }
         return "\(a.email) · " + (a.write == true ? tr("read and write") : tr("read only"))
     }
 
@@ -212,6 +221,8 @@ struct VaultView: View {
 
     private func load(quiet: Bool = false) async {
         guard let api = store.api else { return }
+        loading = true
+        defer { loading = false }
         do {
             let data = try await api.send("/api/vault", timeout: 20)
             page = try JSONDecoder().decode(VaultPage.self, from: data)
@@ -319,6 +330,8 @@ struct VaultAccount: Codable, Identifiable {
     var email: String
     var connector: String?
     var write: Bool?
+    /// Level "Never for agents" (set in Taskdesk › Connectors): no task gets it.
+    var off: Bool?
 }
 
 struct VaultCall: Codable {

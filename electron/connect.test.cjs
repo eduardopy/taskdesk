@@ -1,5 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { runInNewContext } = require('node:vm');
 const c = require('./connect.cjs');
 
 test('backoff doubles from 1 s and stops at 15 s', () => {
@@ -34,6 +37,21 @@ test('offline page is a data URL with a Retry button that goes to the retry addr
   assert.match(page, /window\.tdState/);
 });
 
+// Electron keeps the start page's drag region after the window loads the app until the app's page reports its own
+// (reproduced on Electron 45: after a page that is one drag region, a page without one gets no clicks at all). So the
+// start page drags by its top strip only: whatever stays of it can never cover the app's buttons (#1438).
+test('the start page moves the window by its top strip only, never by the whole page', () => {
+  for (const kind of ['connecting', 'starting', 'offline', 'noservice']) {
+    const page = decodeURIComponent(c.offlinePage(c.pageState({ url: 'http://127.0.0.1:5270', reason: { kind }, mac: true })).split(',')[1]);
+    const css = /<style>([\s\S]*?)<\/style>/.exec(page)[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    const drags = [...css.matchAll(/([^{}]+)\{([^}]*-webkit-app-region:\s*drag[^}]*)\}/g)].map((m) => [m[1].trim(), m[2]]);
+    assert.deepEqual(drags.map((d) => d[0]), ['.drag'], `${kind}: one drag rule, on the strip`);
+    assert.match(drags[0][1], /position:\s*fixed/);
+    assert.match(drags[0][1], /height:\s*44px/);
+    assert.ok(page.includes('<div class="drag"></div>'));
+  }
+});
+
 test('offline page state cannot break out of the script', () => {
   const page = decodeURIComponent(c.offlinePage({ kind: 'x', title: '</script><b>', body: '', host: '', local: false, nextAt: null, attempt: 0 }).split(',')[1]);
   assert.ok(!page.includes('</script><b>'));
@@ -45,7 +63,7 @@ test('outside the Mac: no local service to wait for, the page asks for the serve
   assert.equal(s.ask, true);
   assert.match(s.title, /server/);
   // The join link the server's setup gave is the way in (docs/deploy.md); no tailnet address as the example.
-  assert.match(s.body, /join link/);
+  assert.match(s.body, /join code/);
   assert.doesNotMatch(s.body, /ts\.net|Tailscale|https:\/\//);
   const page = decodeURIComponent(c.offlinePage(s).split(',')[1]);
   assert.ok(page.includes(JSON.stringify(c.SERVER_URL)));
@@ -178,6 +196,68 @@ test('the app\'s own service starting: a calm start screen first, help and the s
 test('a load that hangs gives the start page back after 10 s, later tries wait longer, at most 30 s', () => {
   assert.deepEqual([0, 1, 2, 3, 5, 9].map(c.loadTimeout), [10_000, 10_000, 15_000, 20_000, 30_000, 30_000]);
   assert.equal(c.MESH_WAIT_MS, 10_000);
+});
+
+test('the start page recovers after a service swap, even after a manual retry (#1423)', async (t) => {
+  // Exercise the main-process retry loop without launching Electron or touching launchd.
+  const main = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8');
+  const retryLoop = ['scheduleRetry', 'stopWatchStart', 'withTimeout', 'load', 'retryNow'].map((name) => {
+    const fn = main.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, 'm'));
+    assert.ok(fn, `main.cjs defines ${name}`);
+    return fn[0];
+  }).join('\n');
+
+  for (const manual of [false, true]) {
+    await t.test(manual ? 'manual retry while the service is down' : 'automatic recovery', async () => {
+      const url = 'http://127.0.0.1:5270';
+      const pages = [];
+      const timers = new Set();
+      const watchers = new Set();
+      let up = false;
+      let requests = 0;
+      const loop = runInNewContext(`
+        let attempt = 0, retryTimer = null, startWatch = null, lastKickstart = 0;
+        let loading = false, changingServer = false, showingOffline = false;
+        ${retryLoop}
+        ({ load, retryNow, waiting: () => Boolean(retryTimer) })
+      `, {
+        connect: c, URL: url, MAC: true, SELF_SERVICE: true, PRIVATE_URL: null, MESH: null,
+        PROBE_MS: 6000, setupOpen: false, joining: false, meshNode: null, local: null,
+        process: { platform: 'darwin' }, AbortSignal, net: { isOnline: () => true },
+        win: { loadURL: async (address) => pages.push(address) }, showOffline: (page) => pages.push(page.title),
+        ensureMesh: async () => {}, verifyLocalOwner: () => true, meshHeaders: () => ({}),
+        fetch: async () => {
+          requests++;
+          if (!up) throw new Error('service is down');
+          return { ok: true };
+        },
+        checkServiceVersion: async () => {},
+        setTimeout: (fn) => (timers.add(fn), fn), clearTimeout: (fn) => timers.delete(fn),
+        setInterval: (fn) => (watchers.add(fn), fn), clearInterval: (fn) => watchers.delete(fn),
+      });
+      const settle = () => new Promise((resolve) => setImmediate(resolve));
+      await loop.load();
+      assert.deepEqual(pages, ['Starting Taskdesk…']);
+      assert.equal(watchers.size, 1);
+      await [...watchers][0]();
+      assert.deepEqual(pages, ['Starting Taskdesk…'], 'a failed background probe keeps the start page');
+      if (manual) {
+        const before = requests;
+        loop.retryNow();
+        await settle();
+        assert.equal(requests, before + 1);
+        assert.deepEqual(pages, ['Starting Taskdesk…', 'Starting Taskdesk…']);
+        assert.equal(watchers.size, 1, 'manual retry re-arms the background probe');
+      }
+      up = true;
+      await [...watchers][0]();
+      await settle();
+      assert.equal(pages.at(-1), url, 'the background probe opens the service page');
+      assert.equal(watchers.size, 0);
+      assert.equal(timers.size, 0);
+      assert.equal(loop.waiting(), false);
+    });
+  }
 });
 
 test('after the page loaded: blank → load again, never reached the server → start page, live → done', () => {

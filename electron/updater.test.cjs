@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { squirrelEvent, pickRelease, newer, downloadedBytes, updateExe, windowsIdentity, SQUIRREL_ID } = require('./updater.cjs');
+const { uninstallCleanup, wantsUpdateNow, squirrelEvent, pickRelease, newer, downloadedBytes, updateExe, windowsIdentity, SQUIRREL_ID } = require('./updater.cjs');
 
 test('squirrelEvent reads the installer’s start arguments', () => {
   assert.equal(squirrelEvent(['Taskdesk.exe', '--squirrel-install', '0.1.5']), 'install');
@@ -228,7 +228,7 @@ test('pickMacRelease: the newest release with this architecture\'s Mac zip and f
   assert.equal(pickMacRelease(null, '0.0.1'), null);
 });
 
-test('the universal bridge: the names apps of the earlier universal releases look for stay in the signing script until 2027-03-09', () => {
+test('the universal bridge: the names apps of the earlier universal releases look for stay in the signing script until 2026-12-20', () => {
   const { MAC_ZIP, MAC_FEED } = require('./updater.cjs');
   assert.equal(MAC_ZIP, 'Taskdesk-darwin-universal.zip');
   assert.equal(MAC_FEED, 'RELEASES.json');
@@ -448,4 +448,72 @@ test("main.cjs answers ipc 'update:channel' with ownChannel, which writes nothin
   assert.ok(line, "no ipc 'update:channel' handler");
   assert.match(line, /ownChannel\.get\(\)/);
   assert.doesNotMatch(line, /write: true/);
+});
+
+test('ownChannel.get() reflects an external edit to the channel file without restarting (#1347)', async () => {
+  const { ownChannel } = require('./updater.cjs');
+  const files = new Map([['/c', 'beta\n']]);
+  const fsx = {
+    readFileSync: (f) => { if (!files.has(f)) throw new Error('ENOENT'); return files.get(f); },
+    writeFileSync: () => assert.fail('nothing written'),
+    mkdirSync: () => {},
+  };
+  const own = ownChannel({ env: {}, file: '/c', fsx, pointer: async () => assert.fail('no network needed'), current: '0.4.124' });
+  assert.equal(await own.get(), 'beta');
+  files.set('/c', '\uFEFFedge\r\n');
+  assert.equal(await own.get(), 'edge');
+});
+
+test('hotfix desktop builds: edge skips release/X.Y builds, beta and stable take them via pointer', async () => {
+  const { isHotfixRelease, pickRelease } = require('./updater.cjs');
+  const api = 'https://api.github.com/repos/o/r';
+  const masterRel = rel('desktop-v0.4.200', { body: 'Built from master.' });
+  const hotfixRel = rel('desktop-v0.4.215', { body: 'Branch: release/0.4\n<!-- release-branch: release/0.4 -->' });
+  assert.equal(isHotfixRelease(masterRel), false);
+  assert.equal(isHotfixRelease(hotfixRel), true);
+
+  const src = releaseSource({
+    fetch: fakeGitHub({
+      [`${api}/releases?per_page=30`]: [hotfixRel, masterRel],
+      [`${api}/releases/tags/desktop-beta`]: { body: '<!-- desktop: desktop-v0.4.215 -->' },
+      [`${api}/releases/tags/desktop-stable`]: { body: '<!-- desktop: desktop-v0.4.215 -->' },
+      [`${api}/releases/tags/desktop-v0.4.215`]: hotfixRel,
+    }).fetch,
+    repo: 'o/r',
+  });
+
+  // Edge never sees the release/0.4 hotfix build even when its build number is higher.
+  const edgeList = await src('edge');
+  assert.deepEqual(edgeList.map((r) => r.tag_name), ['desktop-v0.4.200']);
+  assert.equal(pickRelease(edgeList, '0.4.200', 'o/r'), null);
+
+  // Beta and stable resolve the hotfix build through their channel pointers.
+  assert.deepEqual((await src('beta')).map((r) => r.tag_name), ['desktop-v0.4.215']);
+  assert.deepEqual((await src('stable')).map((r) => r.tag_name), ['desktop-v0.4.215']);
+  assert.equal(pickRelease(await src('stable'), '0.4.200', 'o/r').version, '0.4.215');
+});
+
+test('wantsUpdateNow: TaskdeskSetup.exe over an installed app passes --update-now', () => {
+  assert.equal(wantsUpdateNow(['Taskdesk.exe', '--update-now']), true);
+  assert.equal(wantsUpdateNow(['Taskdesk.exe', '--squirrel-install', '1.0.0']), false);
+  assert.equal(wantsUpdateNow(undefined), false);
+});
+
+test('uninstallCleanup: removes only Squirrel\'s taskdesk folder, after its Update.exe ended; settings stay', () => {
+  const exe = path.join('C:', 'Users', 'a', 'AppData', 'Local', 'taskdesk', 'app-1.0.0', 'Taskdesk.exe');
+  const c = uninstallCleanup(exe, () => true);
+  assert.equal(c.root, path.dirname(updateExe(exe)));
+  assert.equal(path.basename(c.root), 'taskdesk');
+  assert.equal(c.file, 'powershell.exe');
+  const script = c.args.at(-1);
+  assert.match(script, /Get-Process -Name Update/);
+  assert.match(script, /Remove-Item -LiteralPath \$r -Recurse -Force/);
+  assert.ok(script.includes(`$r = '${c.root}'`));
+  assert.doesNotMatch(script, /Roaming|\$env:APPDATA/i); // the settings folder is never named
+  // not Squirrel's folder, or no Update.exe there: nothing
+  assert.equal(uninstallCleanup(path.join('C:', 'Program Files', 'Other', 'app-1.0.0', 'Taskdesk.exe'), () => true), null);
+  assert.equal(uninstallCleanup(exe, () => false), null);
+  // a quote in the path cannot end the PowerShell string
+  const odd = path.join('C:', "O'Neil", 'taskdesk', 'app-1.0.0', 'Taskdesk.exe');
+  assert.ok(uninstallCleanup(odd, () => true).args.at(-1).includes("O''Neil"));
 });

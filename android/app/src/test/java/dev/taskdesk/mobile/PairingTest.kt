@@ -78,5 +78,8 @@ class PairingTest {
         assertFalse(Pairing.isComputerJoin("taskdesk://join?control=https%3A%2F%2Fmesh.example.com&target=taskdesk%3A80"))
         assertFalse(Pairing.isComputerJoin("https://join?control=https%3A%2F%2Fmesh.example.com&target=taskdesk%3A80&key=k"))
         assertFalse(Pairing.isComputerJoin("not a link"))
+        // Deep-link error text (#1358): full computer-code hint for a computer join link, generic message otherwise.
+        assertEquals(Pairing.computerCodeHint(), Pairing.joinLinkError(computer))
+        assertEquals("Not a Taskdesk network join code.", Pairing.joinLinkError("taskdesk://join?control=https%3A%2F%2Fmesh.example.com"))
     }
 }

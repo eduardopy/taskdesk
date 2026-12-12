@@ -152,6 +152,11 @@ function pointerTag(release) {
   return m ? m[1] : null;
 }
 
+/** Whether a desktop release was built from a hotfix release/X.Y branch (not for the edge channel). */
+function isHotfixRelease(release) {
+  return /<!--\s*release-branch:\s*release\/\d+\.\d+\s*-->/.test(String(release?.body || ''));
+}
+
 const versionOfTag = (tag) => (TAG.exec(String(tag || '')) || []).slice(1).join('.');
 
 /**
@@ -172,7 +177,7 @@ function releaseSource({ fetch, repo = REPO, list = `https://api.github.com/repo
     return data;
   };
   const source = async (channel) => {
-    if (channel === 'edge') return (await get(list)) || [];
+    if (channel === 'edge') return ((await get(list)) || []).filter((r) => !isHotfixRelease(r));
     const tags = [];
     for (const name of channel === 'beta' ? ['beta', 'stable'] : ['stable']) {
       const t = pointerTag(await get(`https://api.github.com/repos/${repo}/releases/tags/desktop-${name}`));
@@ -244,7 +249,7 @@ function pickRelease(releases, current, repo = REPO) {
 // signed by the same Developer ID and swaps the app at the next start (or at once with Update Now). The service the app
 // carries (electron/localservice.cjs) updates with it. An unsigned app (a local build) cannot update: 'error'.
 // The earlier releases were one universal app (Taskdesk-darwin-universal.zip, RELEASES.json) and the apps installed from
-// them look for exactly these two names: the release keeps publishing them until 2027-03-09 (LEGACY_UNIVERSAL_UNTIL in
+// them look for exactly these two names: the release keeps publishing them until 2026-12-20 (LEGACY_UNIVERSAL_UNTIL in
 // scripts/mac-sign.mjs); the app inside already updates into its own architecture's zip.
 const MAC_ZIP = 'Taskdesk-darwin-universal.zip';
 const MAC_FEED = 'RELEASES.json';
@@ -283,6 +288,11 @@ function downloadedBytes(entries, version) {
     most = Math.max(most, Number(e.size) || 0);
   }
   return most;
+}
+
+/** Started with --update-now (TaskdeskSetup.exe run over an installed Taskdesk): Update Now at once. */
+function wantsUpdateNow(argv) {
+  return (argv || []).some((a) => String(a) === '--update-now');
 }
 
 /** Update.exe of a Squirrel install: one folder above the running app-<version>\ folder. */
@@ -331,6 +341,28 @@ function windowsIdentity(execPath = process.execPath, exists = fs.existsSync) {
 }
 
 /**
+ * After an uninstall through Windows, the install folder goes completely. Squirrel's Update.exe cannot delete itself
+ * (it runs the uninstall) and leaves it, sometimes an app folder and a .dead mark behind; a later TaskdeskSetup.exe
+ * then found "Taskdesk" there. A hidden PowerShell waits until that Update.exe has ended (at most 2 min) and removes
+ * the folder. Only Squirrel's own folder `%LOCALAPPDATA%\taskdesk` with its Update.exe, never anything else. The
+ * person's settings (`%APPDATA%\Taskdesk`, Electron's userData) stay, as with other Windows apps: a new install
+ * finds its server again. Null when the folder is not that.
+ */
+function uninstallCleanup(execPath = process.execPath, exists = fs.existsSync) {
+  const update = updateExe(execPath);
+  const root = path.dirname(update);
+  if (path.basename(root).toLowerCase() !== 'taskdesk' || !exists(update)) return null;
+  const q = (x) => `'${String(x).replace(/'/g, "''")}'`;
+  const script = [
+    `$u = ${q(update)}; $r = ${q(root)}`,
+    'for ($i = 0; $i -lt 120; $i++) { if (-not (Get-Process -Name Update -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $u })) { break }; Start-Sleep -Seconds 1 }',
+    'Start-Sleep -Seconds 2',
+    'Remove-Item -LiteralPath $r -Recurse -Force -ErrorAction SilentlyContinue',
+  ].join('; ');
+  return { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], root };
+}
+
+/**
  * A Squirrel event start: make or remove the shortcuts (Start menu, desktop) and quit. True when the app must not go
  * on (the caller returns at once).
  */
@@ -352,6 +384,11 @@ function handleSquirrelEvent(app, argv = process.argv) {
       app.setLoginItemSettings({ openAtLogin: false, path: updateExe(), args: ['--processStart', `"${exe}"`] });
     } catch {}
     run([`--removeShortcut=${exe}`, '--shortcut-locations=StartMenu,Desktop']);
+    // Then the whole install folder goes, once Squirrel's uninstall has ended (uninstallCleanup).
+    try {
+      const c = uninstallCleanup();
+      if (c) spawn(c.file, c.args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } catch {}
   } else app.quit(); // obsolete: an older version after an update
   return true;
 }
@@ -689,4 +726,4 @@ function setupLinux({ app, net, shell, kind, appImage = process.env.APPIMAGE, re
   };
 }
 
-module.exports = { shownOf, channelOf, channelFile, updateChannel, setUpdateChannel, startChannel, firstChannel, ownChannel, pointerTag, releaseSource, squirrelEvent, pickRelease, pickMacRelease, macAssets, MAC_ZIP, MAC_FEED, newer, downloadedBytes, updateExe, windowsIdentity, handleSquirrelEvent, setup, linuxAsset, pickLinuxRelease, parseSums, swapAppImage, setupLinux, REPO, SQUIRREL_ID };
+module.exports = { uninstallCleanup, wantsUpdateNow, shownOf, channelOf, channelFile, updateChannel, setUpdateChannel, startChannel, firstChannel, ownChannel, pointerTag, isHotfixRelease, releaseSource, squirrelEvent, pickRelease, pickMacRelease, macAssets, MAC_ZIP, MAC_FEED, newer, downloadedBytes, updateExe, windowsIdentity, handleSquirrelEvent, setup, linuxAsset, pickLinuxRelease, parseSums, swapAppImage, setupLinux, REPO, SQUIRREL_ID };

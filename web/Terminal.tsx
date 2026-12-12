@@ -6,7 +6,9 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { wsUrl } from './api.ts';
 import { linksIn, signInFrom, type SignIn } from './termlinks.ts';
+import { isPasteKey } from './termkeys.ts';
 import { useT } from './i18n.ts';
+import { Button } from './ui.tsx';
 
 const openUrl = (url: string) => window.open(url, '_blank', 'noopener');
 
@@ -36,6 +38,19 @@ export function TerminalPane({ spec, onClose }: { spec: TermSpec; onClose: () =>
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(ref.current!);
+    // Paste keys go to the browser's paste (web/termkeys.ts): xterm.js would send ^V outside the Mac (#1827).
+    term.attachCustomKeyEventHandler((e) => !isPasteKey(e));
+    // Right click: copies the selection, else pastes (as in Windows Terminal); the desktop app has no context menu here.
+    const onMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      if (term.hasSelection()) {
+        void navigator.clipboard?.writeText(term.getSelection());
+        term.clearSelection();
+        return;
+      }
+      void navigator.clipboard?.readText().then((text) => text && term.paste(text), () => {});
+    };
+    ref.current!.addEventListener('contextmenu', onMenu);
     // Links in the output open with a click (in the desktop app: in the browser), like a terminal app's ⌘-click.
     const links = term.registerLinkProvider({
       provideLinks(y, done) {
@@ -72,9 +87,11 @@ export function TerminalPane({ spec, onClose }: { spec: TermSpec; onClose: () =>
       if (msg.type === 'exit') setExit(msg.code);
     };
     const sub = term.onData((d) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: 'input', data: d })));
+    const el = ref.current!;
     const ro = new ResizeObserver(sendSize);
-    ro.observe(ref.current!);
+    ro.observe(el);
     return () => {
+      el.removeEventListener('contextmenu', onMenu);
       ro.disconnect();
       sub.dispose();
       links.dispose();
@@ -100,21 +117,20 @@ export function TerminalPane({ spec, onClose }: { spec: TermSpec; onClose: () =>
             {exit === 0 ? (spec.autoClose ? tr('Done. The agent continues.') : tr('Done.')) : tr('Failed (exit {code})', { code: exit })}
           </span>
         )}
-        <button type="button" className="btn ghost sm" onClick={onClose} data-tip={tr("Close terminal · ⌃`")}>
+        <Button variant="ghost" size="sm" onClick={onClose} data-tip={tr("Close terminal · ⌃`")}>
           {tr("Close")}
-        </button>
+        </Button>
       </div>
       {signIn && exit === null && (
         <div className="term-signin">
-          <button type="button" className="btn primary sm" onClick={() => openUrl(signIn.url)} data-tip={signIn.url}>
+          <Button variant="primary" size="sm" onClick={() => openUrl(signIn.url)} data-tip={signIn.url}>
             {tr("Open sign-in page")}
-          </button>
+          </Button>
           <CopySignInLink key={signIn.url} url={signIn.url} />
           {signIn.code ? (
             <>
               <span className="term-signin-text">{tr("then enter")}</span>
-              <button
-                type="button"
+              <Button variant="ghost" size="sm"
                 className="term-code"
                 data-tip={tr("Copy the code")}
                 onClick={() => {
@@ -124,7 +140,7 @@ export function TerminalPane({ spec, onClose }: { spec: TermSpec; onClose: () =>
               >
                 {signIn.code}
                 <span className="term-code-copy">{copied ? tr('Copied') : tr('Copy')}</span>
-              </button>
+              </Button>
             </>
           ) : (
             <span className="term-signin-text">{tr("Sign in there, then come back here.")}</span>

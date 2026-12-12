@@ -54,6 +54,20 @@ keep_setting() {
   printf '%s\n' "${val:-$def}"
 }
 
+# backup_time FILE: the time of the daily backup as HH:MM, from BACKUP_TIME in FILE (backup.env, read here, never run):
+# quoted or not and with or without the leading zero, as taskdesk-backup's shell reads it. Without it: 03:15. A value
+# that is no time of day (24:00, 7.30) keeps 03:15 and says so on stderr: systemd refuses it, the timer has no next run.
+backup_time() {
+  local t=""
+  [ -r "$1" ] && t="$(sed -n 's/^BACKUP_TIME=//p' "$1" | tail -1 | tr -d "'\"")"
+  if [[ $t =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
+    printf '%02d:%s\n' "$((10#${BASH_REMATCH[1]}))" "${BASH_REMATCH[2]}"
+    return
+  fi
+  [ -z "$t" ] || warn "BACKUP_TIME=$t in $1 is not a time of day (00:00 to 23:59): the backup runs at 03:15" >&2
+  echo 03:15
+}
+
 # le_lines < JOURNAL: Headscale's ACME lines, without the noise of TLS handshakes that carry no answer of Let's
 # Encrypt ("http: TLS handshake error from …: acme/autocert: missing certificate", EOF): mesh.sh's own check of the
 # certificate makes one every few seconds, so they filled the newest lines and hid Let's Encrypt's own error (#1198).
@@ -107,13 +121,13 @@ le_retry_after() {
 # fw_fix: how to open the ports in the firewall in front of this server, for its provider: the same words the setup
 # page shows (electron/setupclaim.cjs PROVIDERS, through setup-report.mjs fix; TASKDESK_PROVIDER picks one).
 fw_fix() {
-  local fix="" def="Open 443/tcp, 3478/udp and 41642/udp in the firewall in front of the server (the cloud provider's firewall, security group or cloud firewall), from anywhere."
+  local fix="" def="Open 443/tcp, 8444/tcp, 3478/udp and 41642/udp in the firewall in front of the server (the cloud provider's firewall, security group or cloud firewall), from anywhere."
   if [ -f "$SETUP_REPORT" ] && have node; then fix="$(timeout 10 node "$SETUP_REPORT" fix 2>/dev/null || true)"; fi
   printf '%s\n' "${fix:-$def}"
 }
 
-# le_problem HOST IP LOG: the message for the person. A limit of Let's Encrypt is named as one; a connection error or
-# too many failed tries say plainly that 443/tcp is blocked from outside; when the log names no clear reason the
+# le_problem HOST IP LOG: the message for the person. A limit of Let's Encrypt is named as one; a connection error
+# points to a blocked port. A failed-authorization limit reports the pause; when the log names no clear reason the
 # blocked port is still the first thing to check (a firewall in front of the server leaves no connection error in
 # Headscale's log, #1198). Every 443/tcp message ends in how to open it at this server's provider (fw_fix).
 le_problem() {
@@ -128,7 +142,7 @@ le_problem() {
       printf '%s\n' "A rate limit of Let's Encrypt stops the certificate for $host. Install again with another name, e.g. TASKDESK_MESH_HOST=$other, or wait${when:+ until $when}." ;;
     failedauth)
       fix="$(fw_fix)"
-      printf '%s\n' "$blocked Let's Encrypt could not reach it for a certificate for $host and paused new tries after 5 failed ones in an hour. $fix Headscale tries again by itself${when:+ after $when}." ;;
+      printf '%s\n' "Let's Encrypt paused certificate requests for $host after 5 failed authorization attempts in an hour. Headscale tries again by itself${when:+ after $when}. If the provider firewall still blocks 443/tcp, check its rules: $fix" ;;
     connection)
       fix="$(fw_fix)"
       printf '%s\n' "$blocked Let's Encrypt could not reach it for a certificate for $host. $fix Headscale tries again by itself." ;;

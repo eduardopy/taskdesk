@@ -236,7 +236,7 @@ function createAgent({ server, platform = platformName(), host = os.hostname(), 
     let q = asking.get(key);
     if (!q) {
       q = Promise.resolve()
-        .then(() => confirm({ task, command: jobText(m), kind: m.t, timeoutMs: ASK_MS }))
+        .then(() => confirm({ task, command: jobText(m), kind: m.t, purpose: m.purpose, timeoutMs: ASK_MS }))
         .catch(() => false)
         .finally(() => asking.delete(key));
       asking.set(key, q);
@@ -591,14 +591,37 @@ function shouldRun({ platform = process.platform, url, env = process.env, mesh =
 }
 
 /** The local question's text (main.cjs shows it in a dialog). */
-function confirmText({ task, command, kind }) {
-  const message = kind === 'spawn'
+/** Taskdesk's own steps the server names (server/macchannel.ts `MacPurpose`): the question says what they are for in
+ *  plain words. A fixed list, so a server can never put its own text into the question. */
+const PURPOSES = {
+  'import-scan': 'Taskdesk wants to see what is on this computer for “Import from your computer”: only names and counts, nothing is copied yet.',
+  'import-copy': 'Taskdesk wants to copy what you ticked in “Import from your computer” to your server.',
+};
+const PREVIEW_CHARS = 140;
+
+/** The command, short: its first line (cut at PREVIEW_CHARS) and how many lines follow. `cut`: there is more to show. */
+function commandPreview(command) {
+  const lines = String(command || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const first = lines[0] || '';
+  const head = first.length > PREVIEW_CHARS ? `${first.slice(0, PREVIEW_CHARS)}…` : first;
+  const more = lines.length - 1;
+  return { text: more > 0 ? `${head}\n${L(more === 1 ? '(1 more line)' : '({n} more lines)', { n: more })}` : head, cut: more > 0 || first.length > PREVIEW_CHARS };
+}
+
+/** The local question, kept short: what it is for (a sentence a person understands), the task, the start of the
+ *  command (the whole one behind "Show the command", `full`), and how long a yes counts. */
+function confirmText({ task, command, kind, purpose }) {
+  const own = typeof purpose === 'string' && Object.hasOwn(PURPOSES, purpose) ? L(PURPOSES[purpose]) : null;
+  const message = own ?? (kind === 'spawn'
     ? (/^claude\b/.test(command) ? L('A Taskdesk agent wants to start an agent session on this computer.') : command === 'cua-driver mcp' ? L('A Taskdesk agent wants to use the apps on this computer in the background (Cua Driver) on this computer.') : L('A Taskdesk agent wants to run a step on this computer.'))
-    : kind === 'action' ? L('A Taskdesk agent wants to use a file on this computer.') : L('A Taskdesk agent wants to run a command on this computer.');
+    : kind === 'action' ? L('A Taskdesk agent wants to use a file on this computer.') : L('A Taskdesk agent wants to run a command on this computer.'));
+  const p = commandPreview(command);
+  const who = own ? L('You started this in Taskdesk.') : L('Task: {title}', { title: task.title || task.id || L('unknown') });
   return {
     message,
-    detail: `${L('Task: {title}', { title: task.title || task.id || L('unknown') })}\n\n${command.length > 1500 ? `${command.slice(0, 1500)}…` : command}\n\n${L(`Allow lets this task's agent use this computer for the next {hours} hours. "Run on my computer without asking" in Settings › Your computer turns these questions off.`, { hours: GRANT_MS / 3_600_000 })}`,
+    detail: `${who}\n\n${p.text}\n\n${L('A yes counts for this task for {hours} hours.', { hours: GRANT_MS / 3_600_000 })}`,
+    full: p.cut ? (command.length > 20_000 ? `${command.slice(0, 20_000)}…` : command) : null,
   };
 }
 
-module.exports = { platformName, channelUrl, onPath, shellFor, expandPath, samePath, insideAny, machine, capsFor, helloOf, toolSpawn, checkFileAction, jobText, taskOf, createAgent, shouldRun, confirmText, GRANT_MS, ASK_MS };
+module.exports = { commandPreview, PURPOSES, platformName, channelUrl, onPath, shellFor, expandPath, samePath, insideAny, machine, capsFor, helloOf, toolSpawn, checkFileAction, jobText, taskOf, createAgent, shouldRun, confirmText, GRANT_MS, ASK_MS };

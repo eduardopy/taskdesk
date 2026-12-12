@@ -37,7 +37,8 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Or take the `taskdesk-android-debug` artifact of the "Android" workflow run of a pull request. On the computer press
-⇧I in Taskdesk and scan the QR code on the app's pairing screen (Tailscale on the phone). With
+⇧I in Taskdesk and scan the QR code on the app's pairing screen (Tailscale on the phone; on a server with the
+Taskdesk network ⇧I shows the phone join code instead, below). With
 push: set the four `taskdesk.fcm.*` values (android/gradle.properties says where) and the server's
 `TASKDESK_SECRET_FCM_KEY`.
 
@@ -74,9 +75,10 @@ as a link). The app then needs neither the Tailscale app nor a VPN.
   forget, only a loopback answer, host names, one shared start, a bounded wait, the background stop after a send),
   `ConnectionRulesTest` (every case of `web/connection.cases.json`, the send keys).
 
-## Protected accounts (server setup)
+## Connectors that ask you (server setup)
 
-Protected accounts (Gmail, Calendar or Microsoft 365 whose sign-in lives only on the phone) sign in with OAuth and PKCE
+Google and Microsoft connectors at the level "Asks you" (Gmail, Calendar or Microsoft 365 whose sign-in lives only on
+the phone; Settings › Protected › Connectors that ask you; code name protected accounts) sign in with OAuth and PKCE
 in the default browser. Android has fixed redirect schemes, so `GET /api/vault?platform=android` gives the app its own:
 
 - Microsoft: `msauth.<package>://auth` (`TASKDESK_ANDROID_PACKAGE`, default `dev.taskdesk.mobile`, or

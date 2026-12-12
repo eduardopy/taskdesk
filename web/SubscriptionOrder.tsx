@@ -58,18 +58,27 @@ type OrderArgs = {
   claudeReady: boolean;
   rev?: unknown;
   /** Room left on the Claude account new tasks use (%), for the live order of "Most room left". */ claudeRoom?: number | null;
+  /** Preloaded subscription list and fallback setting (e.g. from /api/providers?fast=1); skips redundant fetches. */
+  initialSubs?: string[];
+  initialFallback?: Fallback;
   onSaved: (message: string) => void;
   onError: (e: unknown) => void;
 };
 
 /** The subscription order (`fallback`): its state, the ready subscriptions in the order shown (`shown`: the live order
- *  for "Most room left") and the calls that change it. The Models page shows it in its provider list, ⇧A as a group. */
-export function useSubscriptionOrder({ providers, claudeReady, rev, claudeRoom, onSaved, onError }: OrderArgs) {
+ *  for "Most room left") and the calls that change it. The Models page shows it as chips (SubChips.tsx), ⇧A as a group. */
+export function useSubscriptionOrder({ providers, claudeReady, rev, claudeRoom, initialSubs, initialFallback, onSaved, onError }: OrderArgs) {
   const tr = useT();
-  const [subs, setSubs] = useState<string[]>([]);
-  const [fb, setFb] = useState<Fallback>({ by: "order", order: [] });
+  const [subs, setSubs] = useState<string[]>(() => initialSubs ?? []);
+  const [fb, setFb] = useState<Fallback>(() => initialFallback ?? { by: "order", order: [] });
+  useEffect(() => {
+    if (initialSubs) setSubs(initialSubs);
+  }, [initialSubs]);
+  useEffect(() => {
+    if (initialFallback) setFb(initialFallback);
+  }, [initialFallback]);
   const load = useCallback(() => {
-    api.providers().then(
+    api.providersFast().then(
       (r) => {
         if (r.subscriptions) setSubs(r.subscriptions);
         if (r.fallback) setFb(r.fallback);
@@ -77,7 +86,9 @@ export function useSubscriptionOrder({ providers, claudeReady, rev, claudeRoom, 
       () => {},
     );
   }, []);
-  useEffect(load, [load, rev]);
+  useEffect(() => {
+    if (!initialSubs) load();
+  }, [load, rev, initialSubs]);
   const ready = readySubscriptions(subs, providers, claudeReady);
   const save = (next: Fallback, what: string) => {
     const was = fb;

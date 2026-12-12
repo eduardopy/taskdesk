@@ -279,7 +279,7 @@ test('a desktop app on the Taskdesk network signs in through its own loopback li
   try {
     const none = await call('alice', 'POST', '/api/logins/login', { name: 'notion' });
     assert.equal(none.status, 400);
-    assert.match(String(none.json.error), /Sign in from the desktop app/);
+    assert.match(String(none.json.error), /sign in from the desktop app/i);
     // Only http://127.0.0.1:<port>/oauth/cb, never Taskdesk's own ports or another host.
     for (const redirect of ['https://evil.example.com/oauth/cb', 'http://127.0.0.1:5270/oauth/cb', 'http://localhost:43210/oauth/cb', 'http://127.0.0.1:43210/x'])
       assert.equal((await call('alice', 'POST', '/api/logins/login', { name: 'notion', redirect })).status, 400, redirect);

@@ -147,6 +147,8 @@ export const DE_UNDO: Record<string, string> = {
   'Gave Cua Driver a permission': 'Cua Driver eine Berechtigung erteilt',
   'Made a join code': 'Beitrittscode erstellt',
   'Removed a device': 'Gerät entfernt',
+  'Stopped a shared link': 'Geteilten Link gestoppt',
+  'Its link is gone; share the port again for a new link.': 'Sein Link ist weg; teile den Port erneut für einen neuen Link.',
 
   // Published pages
   'Published a page': 'Seite veröffentlicht',
@@ -168,6 +170,10 @@ export const DE_UNDO: Record<string, string> = {
   'Deleted a key': 'Schlüssel gelöscht',
   'Replaced a key': 'Schlüssel ersetzt',
   'Signed in again': 'Erneut angemeldet',
+  "Saved the server's Google client": 'Google-Client des Servers gespeichert',
+  "Removed the server's Google client": 'Google-Client des Servers entfernt',
+  "Changed a connector's level": 'Stufe eines Connectors geändert',
+  'Set it again in Connectors.': 'Stell sie in Connectors wieder um.',
 
   // Server browser
   'Changed where a site goes out': 'Geändert, worüber eine Website rausgeht',
@@ -269,4 +275,7 @@ export const DE_UNDO: Record<string, string> = {
   "The agent already has them.": "Der Agent hat sie schon.",
   "Sent {name} to the agent": "{name} an den Agenten gesendet",
   "Changed the schedule of {name}": "Zeitplan von {name} geändert",
+  "Created a webhook": "Webhook erstellt",
+  "Changed a webhook": "Webhook geändert",
+  "Revoked a webhook": "Webhook widerrufen",
 };

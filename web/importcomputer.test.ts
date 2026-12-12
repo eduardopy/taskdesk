@@ -20,4 +20,6 @@ test("the tour has one primary button", () => {
   assert.deepEqual(tourButton({ ticked: 0, busy: false, results: null }), { label: "Continue", keys: "↵", action: "next" });
   assert.equal(tourButton({ ticked: 3, busy: true, results: null }).action, "wait");
   assert.deepEqual(tourButton({ ticked: 3, busy: false, results: [{ id: "memory", state: "done", detail: "" }] }), { label: "Continue", keys: "↵", action: "next" });
+  assert.deepEqual(tourButton({ ticked: 0, busy: false, unread: true, results: null }), { label: "Read my computer", keys: "↵", action: "scan" });
+  assert.deepEqual(tourButton({ ticked: 0, busy: true, reading: true, results: null }), { label: "Reading…", keys: "", action: "wait" });
 });

@@ -124,11 +124,25 @@ enum ServerInfo {
         return appVersion(info?["CFBundleShortVersionString"] as? String, build: info?["CFBundleVersion"] as? String)
     }
 
+    /// Canonical channel id (`stable` | `beta` | `edge`); `trunk` is edge's old name.
+    static func channelId(_ c: String?) -> String {
+        switch c {
+        case "beta": return "beta"
+        case "edge", "trunk": return "edge"
+        default: return "stable"
+        }
+    }
+
+    /// Whether the signed-in person can switch this server's update channel from the app.
+    static func canSwitchChannel(_ u: ServerUpdate?) -> Bool {
+        u?.admin == true && u?.installed == true
+    }
+
     /// The channel's name, as the web's channelName (web/care.ts); `trunk` is edge's old name.
     static func channelName(_ c: String?) -> String {
-        switch c {
+        switch channelId(c) {
         case "beta": return "Beta"
-        case "edge", "trunk": return "Edge"
+        case "edge": return "Edge"
         default: return "Stable"
         }
     }

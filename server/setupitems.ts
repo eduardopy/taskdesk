@@ -10,7 +10,7 @@ import { DATA_DIR } from './store.ts';
 import { type ManagerId, labelOf } from './pwmanagers.ts';
 
 export type ItemId = 'model' | 'security' | 'import' | 'github' | 'place' | 'desktop' | 'folders' | 'connectors' | 'chrome' | 'logins' | 'mail' | 'cua' | 'dictation' | 'mac' | 'iphone' | 'whatsapp' | 'awake' | 'notify';
-export type ItemState = 'done' | 'todo' | 'skipped' | 'declined' | 'na';
+export type ItemState = 'done' | 'running' | 'todo' | 'skipped' | 'declined' | 'na';
 export type DoneBy = 'agent' | 'person' | 'detected';
 export type Platform = 'mac' | 'server';
 
@@ -25,10 +25,12 @@ export type SetupItem = {
   recommended?: boolean;
   /** Only where its prerequisites can exist. Elsewhere the item is not shown at all. */
   only?: Platform;
+  /** Only on macOS itself ('mac' is also the own service of the Linux desktop app): what needs pmset and the like. */
+  macosOnly?: boolean;
   /** The manual path: the Settings section that does it (web `SettingsId`), and short steps. */
   manual: { open?: string; label: string; steps: string[]; terminal?: 'github' };
-  /** For the setup agent: what it does, what the person still does, and how it checks. */
-  agent: { how: string; you: string; check: string };
+  /** For the setup agent: what it does, what the person still does, how it checks, and optional slow work that can run in the background while asking simpler questions (#1234). */
+  agent: { how: string; you: string; check: string; background?: string };
   /** Other words on a server (`itemsFor('server')`): the base item is for a local install (the desktop app's own service). */
   server?: Partial<Pick<SetupItem, 'title' | 'about' | 'recommended' | 'manual' | 'agent'>>;
 };
@@ -69,11 +71,12 @@ export const SETUP_ITEMS: SetupItem[] = [
     agent: {
       how: [
         'Offer it on one `ask_user` card, "Harden the server (Recommended)" first, then Later and No. In two short lines: a firewall that lets in only what Taskdesk needs (on the Taskdesk network: its relay 443/tcp, 3478/udp, 41642/udp; on Tailscale: nothing but Tailscale), every other way in only over the private network, automatic security updates, fail2ban while SSH stays public, and a check of the open ports afterwards. It never locks anyone out: it closes public SSH only when SSH over the private network works, and puts it back by itself if the check after that fails.',
-        '`GET /api/server-security` first: `network` says which network the server uses. On Tailscale: closing public SSH (SSH only over the tailnet) is only for the person to click: `POST /api/server-security {action: "apply", closeSsh: true}` from you only puts the card of Taskdesk for it up (202), so do not make a card of your own for it; the run checks first that SSH over the tailnet works and else leaves public SSH open (keys only, fail2ban) and says why, and public SSH opens again by itself after 10 minutes unless the person logs in over the tailnet or confirms (`{action: "confirm"}`, again a card). On the Taskdesk network the desktop app reaches the server through Taskdesk, not SSH, and that network has no SSH path of its own: public SSH stays (keys only, fail2ban); say so in the card, offer no option to close it.',
-        'Do it: `POST /api/server-security {action: "apply"}` (an admin\'s session; it runs as root through the server\'s own job, no sudo needed). Then read `GET /api/server-security` every 20 s until `state` is done or failed (a few minutes: it installs packages). Report in a few short lines: what it set up, how SSH is reached now, and each port in `ports` with `exposure: open` (what listens there). Failed: say why from `message` in one line and offer to try again or Later. Undo on request: `{action: "undo"}`.',
+        '`GET /api/server-security` first: `network` says which network the server uses. On Tailscale or the Taskdesk network: closing public SSH (SSH only over the private network) is only for the person to click: `POST /api/server-security {action: "apply", closeSsh: true}` from you only puts the card of Taskdesk for it up (202), so do not make a card of your own for it; the run checks first that SSH over the private network works and else leaves public SSH open (keys only, fail2ban) and says why, and public SSH opens again by itself after 10 minutes unless the person logs in over it or confirms (`{action: "confirm"}`, again a card). On the Taskdesk network, suggest closing public SSH once a computer has joined and the person has tested the SSH command in Settings › Places › Taskdesk network.',
+        'Do it: `POST /api/server-security {action: "apply"}` (an admin\'s session; it runs as root through the server\'s own job, no sudo needed). Mark `security` running (`POST /api/setup-items/security` `{"action": "start", "note": "Hardening server in the background"}`). Tell the person in one plain line that hardening has started in the background (a few minutes) and move on to the simpler items instead of waiting. Check `GET /api/server-security` between items and before Step 3 until `state` is done or failed without writing internal notes or tool names to the chat. When done, report in a few short lines: what it set up, how SSH is reached now, and each port in `ports` with `exposure: open` (what listens there). Failed: say why from `message` in one line and offer to try again or Later. Undo on request: `{action: "undo"}`.',
       ].join('\n     '),
       you: 'Choose; nothing else',
       check: '`GET /api/server-security`: hardened, firewall and updates on; `GET /api/setup-items`: security done',
+      background: 'Start `POST /api/server-security {action: "apply"}` and continue with quick items while packages and firewall rules apply; check `GET /api/server-security` between cards.',
     },
   },
   {
@@ -88,7 +91,7 @@ export const SETUP_ITEMS: SetupItem[] = [
       steps: ['Sign in to GitHub opens a terminal here and github.com/login/device in your browser. Type the code the terminal shows on that page and authorize "Taskdesk Agents". That is all bug reports need (Report a bug, ⇧Q).', 'Agents should code for you too? Pick the repositories they may work in (all, or only some) on the page the terminal links. Only those: change them any time at github.com/settings/installations.'],
     },
     agent: {
-      how: 'Check `gh auth status`. When it is not signed in, put the sign-in on a command card for the person: `taskdesk github login` (Taskdesk\'s GitHub App: the terminal shows a one-time code, the person types it at github.com/login/device; that alone is enough for bug reports). Then ask whether agents should code for them too; only then the person picks the repositories (the link the terminal shows, github.com/apps/taskdesk-agents/installations/new, or the own app\'s when the person set one in Settings › GitHub; `taskdesk github app` shows it). A repository agents cannot reach later: the person adds it at github.com/settings/installations (the app › Configure). Never ask for a token in the chat.',
+      how: 'Check `gh auth status`. When it is not signed in, put the sign-in on a command card for the person: `taskdesk github login` (Taskdesk\'s GitHub App: the terminal shows a one-time code, the person types it at github.com/login/device; that alone is enough for bug reports). Then ask whether agents should code for them too; only then the person picks the repositories (the link the terminal shows, github.com/apps/taskdesk-agents/installations/new, or the own app\'s when the person set one in Settings › Connectors › GitHub; `taskdesk github app` shows it). A repository agents cannot reach later: the person adds it at github.com/settings/installations (the app › Configure). Never ask for a token in the chat.',
       you: 'Type a one-time code at github.com/login/device (and, to let agents code, pick the repositories)',
       check: '`gh auth status` shows the login; `GET /api/setup-items`: github done',
     },
@@ -120,6 +123,7 @@ export const SETUP_ITEMS: SetupItem[] = [
       ].join('\n     '),
       you: 'Choose; for a server: rent the machine at the cloud provider and paste the user data, then confirm the join',
       check: '`GET /api/setup-items`: place done (the desktop app has a server, or a place is online); on the server, its welcome tour opens',
+      background: 'While the new server installs (10–15 min), mark `place` running and continue with the simpler checklist items; return once the join code is ready.',
     },
     server: {
       title: 'Where agents run',
@@ -232,7 +236,7 @@ export const SETUP_ITEMS: SetupItem[] = [
       ],
     },
     agent: {
-      how: 'Do it for the person; they only choose. First `GET /api/passwords`: `phone` says whether the phone app is set up. Then one card (`ask_user`) where the person picks the level, never you, and never free without their pick. With the phone app: "Asks you each time (Recommended)" (level "approval": each sign-in waits for their fingerprint or face on the phone) / "Fills at once" (level "free": agents sign in without asking) / "Connect my password manager instead" / "Not now". Without the phone app, say that "Fills at once" is the only level until the phone app is set up (then a vault that asks can follow), and offer "Make a vault that fills at once" / "Set up the phone app first" / "Connect my password manager instead" / "Not now". Context, short: agents sign in to websites (login_fill, login_otp) and pay (card_fill) with logins and cards from the vault and never see a password or card number; payment cards only in a vault that asks. Recommend a small vault: only the logins agents need, not the whole password manager. On a pick, do every step yourself through the API (`api_list`, then `api`): 1) turn the Passwords feature on (`POST /api/settings` with `{features: {passwords: true}}`), 2) make the vault (`POST /api/passwords/vault` with `{name: "Agents", level}` as picked; an agent may make only the first vault), 3) logins in: add the few the person names (`login_change` create, with `generate: true` for new accounts), or import an export file: ask the person to export only the logins agents need (a folder or a selection in their manager; give the exact menu path, docs/passwords.md), find the file in Downloads, Desktop or Documents on their paired computer (`run_on_mac` with `ls`), check it with `POST /api/passwords/preview` and import it with `POST /api/passwords/import` with `{slug, macPath, deleteAfter: true}` (formats: `GET /api/passwords`). `deleteAfter` moves the plaintext export to the computer\'s Trash after a full import (nothing failed); say so in one line (the answer\'s `trashNote`), and when it stayed, ask the person to delete it. When the computer asks before each command, the call says so: then the person imports it with one click in Settings › Passwords and deletes the file. Never ask for a password, token or file content in the chat. Then open Settings › Passwords for them (always listed on a server) so they see the vault, and check. Connect instead: a vault in Settings › Passwords for 1Password (a read-only service account for one vault, developer.1password.com/docs/service-accounts/get-started), Bitwarden or Vaultwarden (the API key and master password; best a separate account for agents) or KeePassXC (a .kdbx on the server, its password, a group); the credential goes only into the page\'s hidden fields. Sites that sign in with Google, Microsoft or Apple need that provider\'s login: in a vault, or signed in once in the server browser (⇧B). "Not now": manual sign-ins in the server browser (⇧B) need nothing now: say so and mark the item done.',
+      how: 'Do it for the person; they only choose. First `GET /api/passwords`: `phone` says whether the phone app is set up. Then one card (`ask_user`) where the person picks, never you, and never level free without their pick. The card must stand on its own for someone who has never heard of a vault: its `context` explains in plain, whole sentences (no bare option names, no jargon like "free" or "approval"), in this order: 1) What this is for: agents sign in to websites (login_fill, login_otp) and pay (card_fill) with logins and cards kept in a vault, a locked list of logins on this server; the agent never sees a password or card number, Taskdesk types it into the page. Recommend a small vault: only the logins agents need, not the whole password manager. 2) The two ways a vault can work: "Fills at once" means agents use a login whenever they need it, without asking (handy for low-risk sites); "Asks you each time" means every sign-in waits until the person approves it with their fingerprint or face on their phone (right for banking, shopping and payment cards; cards only ever go into a vault that asks). 3) Why the phone app comes up: the approval in "Asks you each time" happens in the phone app, so that kind of vault only works once the phone app is set up and joined to this server; it has nothing else to do with passwords. 4) What connecting a password manager means: instead of a Taskdesk vault, agents read logins from one vault of the person\'s 1Password, Bitwarden or KeePassXC (read-only). Each option gets a `description` of one whole sentence that says what happens next. With the phone app: "Asks you each time (Recommended)" (level "approval") / "Fills at once" (level "free") / "Use my password manager" / "Not now". Without the phone app, say plainly that right now only a vault that fills at once is possible and why (the asking happens on the phone), that this is fine for a start and a vault that asks can be added once the phone app is set up; offer "Start with a vault that fills at once" (description: agents can use these logins without asking; keep banking and cards out for now) / "Set up the phone app first" (description: then every sign-in can wait for your OK on the phone; we come back to passwords right after) / "Use my password manager" (description: agents read one vault of 1Password, Bitwarden or KeePassXC instead) / "Not now" (description: agents only use sites you sign in to yourself in the server browser). On "Set up the phone app first": do the phone app item (`iphone`) first, then come back here and ask again. On a pick, do every step yourself through the API (`api_list`, then `api`): 1) turn the Passwords feature on (`POST /api/settings` with `{features: {passwords: true}}`), 2) make the vault (`POST /api/passwords/vault` with `{name: "Agents", level}` as picked; an agent may make only the first vault), 3) logins in: add the few the person names (`login_change` create, with `generate: true` for new accounts), or import an export file: ask the person to export only the logins agents need (a folder or a selection in their manager; give the exact menu path, docs/passwords.md), find the file in Downloads, Desktop or Documents on their paired computer (`run_on_mac` with `ls`), check it with `POST /api/passwords/preview` and import it with `POST /api/passwords/import` with `{slug, macPath, deleteAfter: true}` (formats: `GET /api/passwords`). `deleteAfter` moves the plaintext export to the computer\'s Trash after a full import (nothing failed); say so in one line (the answer\'s `trashNote`), and when it stayed, ask the person to delete it. When the computer asks before each command, the call says so: then the person imports it with one click in Settings › Passwords and deletes the file. Never ask for a password, token or file content in the chat. Then open Settings › Passwords for them (always listed on a server) so they see the vault, and check. Connect instead: a vault in Settings › Passwords for 1Password (a read-only service account for one vault, developer.1password.com/docs/service-accounts/get-started), Bitwarden or Vaultwarden (the API key and master password; best a separate account for agents) or KeePassXC (a .kdbx on the server, its password, a group); the credential goes only into the page\'s hidden fields. Sites that sign in with Google, Microsoft or Apple need that provider\'s login: in a vault, or signed in once in the server browser (⇧B). "Not now": manual sign-ins in the server browser (⇧B) need nothing now: say so and mark the item done.',
       you: 'Pick the level on one card; export only the logins agents need when you want them imported',
       check: '`login_list` lists at least one login and `card_list` the cards when there are some (never print a secret)',
     },
@@ -240,20 +244,20 @@ export const SETUP_ITEMS: SetupItem[] = [
   {
     id: 'mail',
     title: 'Mail and calendar',
-    about: 'Gmail and Google Calendar or Microsoft 365 for the agents. On a server the protected kind: the sign-in lives only on your phone, and each task asks you there once.',
+    about: 'Gmail and Google Calendar or Microsoft 365 for the agents. On a server at the level “Asks you”: the sign-in lives only on your phone, and each task asks you there once.',
     optional: true,
     manual: {
       open: 'connectors',
       label: 'Open connectors',
       steps: [
-        'Server with protected sign-in set up (the phone app then shows Add Google and Add Microsoft): phone app › Settings › Protected › Protected accounts › Add Google (or Add Microsoft). Pick read only or with writing.',
+        'Server with the phone sign-in set up (the phone app then shows Add Google and Add Microsoft): phone app › Settings › Protected › Connectors that ask you › Add Google (or Add Microsoft). Pick read only or with writing.',
         'Or an open connector: taskdesk search google (or ms365), then taskdesk add <name>, and sign in.',
       ],
     },
     agent: {
-      how: 'Ask which mail and calendar the person uses (Google or Microsoft, which addresses). Protected connectors only when `GET /api/me` says `caps.vault: true` (this server has a Google or Microsoft sign-in set up for them) and the phone is paired: then recommend them (the sign-in stays in the phone Keychain, each task asks once with fingerprint or face, read only or with writing): the person adds the account in the phone app under Settings › Protected › Protected accounts › Add Google (or Add Microsoft); nothing to install here. Without `caps.vault` the phone app shows no Add button there (only "Taskdesk on the server has no sign-in set up for protected accounts yet."): never offer or describe the protected kind then. Else (a Mac, no phone, or they want it always on): an open connector through the kit (`taskdesk search google` / `ms365`, `taskdesk add <name> --account <a>`), sign-in in the browser.',
-      you: 'Sign in to the mail account (in the phone app for the protected kind)',
-      check: '`GET /api/setup-items`: mail done (a Google or Microsoft connector, or a protected account); one read-only call (list the calendars) works',
+      how: 'Ask which mail and calendar the person uses (Google or Microsoft, which addresses). Connectors at the level "Asks you" (code name protected) when `GET /api/me` says `caps.vault: true` (this server has a Google or Microsoft sign-in set up for them) and the phone is paired: then recommend them (the sign-in stays in the phone Keychain, each task asks once with fingerprint or face, read only or with writing): the person adds the account in the phone app under Settings › Protected › Connectors that ask you › Add Google (or Add Microsoft); it then shows in Connectors as a Google or Microsoft connector at "Asks you"; nothing to install here. When `caps.vault` is false (or `GET /api/logins` shows `vaultClients.google.configured` is false on a self-hosted server) and the phone is paired: if an admin wants Google accounts that ask you, guide them through creating their own Google iOS OAuth client (for `vaultClients.google.bundleId`) in Google Cloud Console and save it with `POST /api/logins/vault-client` (no restart needed), then add the account on the phone under Settings › Protected; otherwise the phone app shows no Add button there, so do not tell them to add such an account yet. Else (a Mac, no phone, or they want it always on): an open connector through the kit (`taskdesk search google` / `ms365`, `taskdesk add <name> --account <a>`), sign-in in the browser.',
+      you: 'Sign in to the mail account (in the phone app for one that asks you)',
+      check: '`GET /api/setup-items`: mail done (a Google or Microsoft connector, also one that asks you); one read-only call (list the calendars) works',
     },
   },
   {
@@ -264,9 +268,9 @@ export const SETUP_ITEMS: SetupItem[] = [
     // On a Mac's own service it is about this Mac; on a server about the person's computer (the desktop app that joined
     // it). Not only on a Mac: a server left it out, so a yes in the welcome tour (whose permissions screen a server
     // cannot show) never came back as something the setup session offers to install.
-    manual: { label: 'Show steps', steps: ['After your yes to computer use (the welcome tour, or Settings › Features › Computer use), the desktop app installs Cua Driver and its connector and keeps it up to date. On a Mac that needs an admin account (the first account of every Mac). If it is still missing, open the welcome tour again (⌘K › Welcome tour) and let it install what is missing.', 'In a terminal: cua-driver permissions grant. It walks you through Accessibility and Screen Recording for Cua Driver in System Settings › Privacy & Security.', 'Then: taskdesk add cua-driver.'] },
+    manual: { label: 'Show steps', steps: ['After your yes to computer use (the welcome tour\'s permissions screen, or Settings › Features › Computer use: on), the desktop app installs Cua Driver and its connector and keeps it up to date. On a Mac that needs an admin account (the first account of every Mac). If it is still missing, open the welcome tour again (⌘K › Welcome tour) and let it install what is missing.', 'In a terminal: cua-driver permissions grant. It walks you through Accessibility and Screen Recording for Cua Driver in System Settings › Privacy & Security.', 'Then: taskdesk add cua-driver.'] },
     agent: {
-      how: 'Ask first, in one card, whether agents should use apps on this computer at all (for apps without a website; most tasks need none). A no: turn computer use off (`POST /api/settings` with `{features: {computerUse: false}}`), decline this item and ask for no permission. A yes: before each macOS prompt, say in one sentence what it is for (Accessibility: Cua Driver presses buttons and types; Screen Recording: it sees the app). A yes also turns computer use on (`POST /api/settings` with `{features: {computerUse: true}}`): only then does the desktop app install Cua Driver (electron/cuadriver.cjs: Cua AI\'s signed release into /Applications/CuaDriver.app with ~/.local/bin/cua-driver, plus its connector, within about a minute; it keeps an installed one up to date without asking; a standard macOS account cannot write /Applications, then the app\'s log says so and nothing is installed). To install it now, start the welcome tour\'s install: `POST /api/install` with `{only: ["cua"]}`, then `GET /api/install` until it is ready (an item that failed shows its error); on the desktop app\'s own service that install is the app\'s (it must be open), never a second installer. Without its connector, add it (`taskdesk add cua-driver`). Read the two permissions with `cua-driver permissions status --json`; when one is off, run `cua-driver permissions grant` (opens a guide window).',
+      how: 'Never install Cua Driver, turn computer use on or ask for its permissions without the person\'s explicit yes in this chat (a card answer): a yes in the welcome tour followed by Skip on its permissions screen is "not now" (computer use stays off, this item is Later), so only offer it. Ask first, in one card, whether agents should use apps on this computer at all (for apps without a website; most tasks need none). A no: turn computer use off (`POST /api/settings` with `{features: {computerUse: false}}`), decline this item and ask for no permission. A yes: before each macOS prompt, say in one sentence what it is for (Accessibility: Cua Driver presses buttons and types; Screen Recording: it sees the app). A yes also turns computer use on (`POST /api/settings` with `{features: {computerUse: true}}`): only then does the desktop app install Cua Driver (electron/cuadriver.cjs: Cua AI\'s signed release into /Applications/CuaDriver.app with ~/.local/bin/cua-driver, plus its connector, within about a minute; it keeps an installed one up to date without asking; a standard macOS account cannot write /Applications, then the app\'s log says so and nothing is installed). To install it now, start the welcome tour\'s install: `POST /api/install` with `{only: ["cua"]}`, then `GET /api/install` until it is ready (an item that failed shows its error); on the desktop app\'s own service that install is the app\'s (it must be open), never a second installer. Without its connector, add it (`taskdesk add cua-driver`). Read the two permissions with `cua-driver permissions status --json`; when one is off, run `cua-driver permissions grant` (opens a guide window).',
       you: 'Switch on Accessibility and Screen Recording for Cua Driver once in System Settings',
       check: '`GET /api/mac-permissions`: accessibility and screenRecording are true; `GET /api/setup-items`: cua done',
     },
@@ -292,13 +296,13 @@ export const SETUP_ITEMS: SetupItem[] = [
   {
     id: 'dictation',
     title: 'Speech to text',
-    about: 'Speak instead of typing: voice messages, and in the desktop app on a Mac hold fn to dictate into any app. A model on this computer turns speech into text; nothing leaves it.',
+    about: 'Speak instead of typing: the mic in every app, and in the desktop app on a Mac hold fn to dictate into any app. On a Mac (macOS 26) and an iPhone (iOS 26) Apple\'s speech to text works on the device by itself; elsewhere a cloud service with your key, or a local model that fits this computer.',
     optional: true,
-    manual: { open: 'voice', label: 'Open Voice', steps: ['Settings › Voice: pick "A model on this machine", then Download on the model marked Recommended for your languages (about 200 MB to 1 GB).', 'Or pick a cloud service there (OpenAI, OpenRouter, xAI, ElevenLabs or your own server) and paste its key.', 'On a Mac, for hold fn: System Settings › Keyboard › "Press 🌐 key to" → Do Nothing, and allow Accessibility, Input Monitoring and Microphone for Taskdesk (the welcome tour has a screen for it).'] },
+    manual: { open: 'voice', label: 'Open Voice', steps: ['On a Mac or an iPhone: nothing to do, Apple\'s speech to text on the device is the default (Settings › Voice shows it).', 'Elsewhere: Settings › Voice, pick a cloud service (OpenAI, OpenRouter, Gemini, xAI, ElevenLabs or your own server) and paste its key. A Gemini key of a personal Google account is free to start.', 'Or a model on this computer: Settings › Voice lists only the models that are fast enough here.', 'On a Mac, for hold fn: System Settings › Keyboard › "Press 🌐 key to" → Do Nothing, and allow Accessibility, Input Monitoring and Microphone for Taskdesk (the welcome tour has a screen for it).'] },
     agent: {
-      how: 'Read `GET /api/speech`: `status.installed` says whether speech to text works, `models[]` has each local model with its `role` (recommended, faster, accurate) for the person\'s languages (`prefs.languages`; set them with `POST /api/speech/prefs {languages: ["de","en"]}` when you know them). Ask once in one card: a model on this machine (private, free, recommended) or a cloud service with their key. Local: `POST /api/speech/models/<id>/use` with the recommended model\'s id (url-encoded) downloads, checks and selects it; poll `GET /api/speech` until that model\'s `state` is `installed`. Cloud: `POST /api/speech/prefs {engine: "cloud", cloud: {provider}}`; the key is the person\'s to type in Settings › Voice, never yours. On a shared server only admins download models. On a Mac, for hold fn, tell the person to set System Settings › Keyboard › "Press 🌐 key to" to Do Nothing; the permissions are the welcome tour\'s screen.',
-      you: 'Pick a model or a cloud service; then say a sentence into the mic',
-      check: '`GET /api/speech`: status.installed true; `POST /api/speech/test` with a short WAV gives text',
+      how: 'Never download a speech model without the person\'s pick: a model that is too big fills the CPU and voice messages break off. Read `GET /api/speech`: `status.installed` says whether speech to text works here; `models[]` lists only the local models that fit this machine, each with its `role`. On a Mac with the desktop app or an iPhone, Apple\'s speech to text on the device is the default and needs nothing. Otherwise ask once in one card: a cloud service with their key (Gemini is free to start with a personal Google account; OpenAI or Mistral-class models are cheap and best for German), or a local model from `models[]` (say its size and that it runs on this computer). Cloud: `POST /api/speech/prefs {engine: "cloud", cloud: {provider}}`; the key is the person\'s to type in Settings › Voice, never yours. Local: `POST /api/speech/models/<id>/use` with the picked model\'s id (url-encoded); poll `GET /api/speech` until its `state` is `installed`. On a shared server only admins download models. On a Mac, for hold fn, tell the person to set System Settings › Keyboard › "Press 🌐 key to" to Do Nothing; the permissions are the welcome tour\'s screen.',
+      you: 'Pick a cloud service or a model that fits; then say a sentence into the mic',
+      check: '`GET /api/speech`: status.installed true (or Apple\'s speech on the device); `POST /api/speech/test` with a short WAV gives text',
     },
   },
   {
@@ -360,6 +364,8 @@ export const SETUP_ITEMS: SetupItem[] = [
     title: 'Keep awake',
     about: 'This computer does not sleep while a task works, also with the lid closed.',
     only: 'mac',
+    // pmset: the Linux desktop app's own service is 'mac' too, but has no such switch.
+    macosOnly: true,
     optional: true,
     manual: { open: 'general', label: 'Open settings', steps: ['Settings › General: turn on Keep the computer awake (⇧W).'] },
     agent: {
@@ -386,8 +392,8 @@ export const SETUP_ITEMS: SetupItem[] = [
  *  the rest in the list's order. */
 export const SERVER_FIRST: ItemId[] = ['model', 'github', 'security', 'logins', 'iphone'];
 
-export const itemsFor = (platform: Platform, list: SetupItem[] = SETUP_ITEMS) => {
-  const here = list.filter((i) => !i.only || i.only === platform).map(({ server, ...i }): SetupItem => (server && platform === 'server' ? { ...i, ...server } : i));
+export const itemsFor = (platform: Platform, list: SetupItem[] = SETUP_ITEMS, os: string = process.platform) => {
+  const here = list.filter((i) => (!i.only || i.only === platform) && (!i.macosOnly || os === 'darwin')).map(({ server, ...i }): SetupItem => (server && platform === 'server' ? { ...i, ...server } : i));
   // A computer's list follows the setup session's order too (the model from the tour first), so the checklist beside
   // the session ticks from the top down.
   const ordered = orderBy(here, platform === 'server' ? SERVER_FIRST : ['model', ...COMPUTER_FIRST]);
@@ -432,6 +438,8 @@ export type Stored = {
   skipped: Partial<Record<ItemId, number>>;
   /** "No, I don't need it": the person turned the item down (shown as not wanted; the agent never offers it again). */
   declined?: Partial<Record<ItemId, number>>;
+  /** Slow setup work started in the background by the setup agent while asking simpler questions (#1234). */
+  running?: Partial<Record<ItemId, { at: number; note?: string }>>;
   done: Partial<Record<ItemId, { by: 'agent' | 'person'; at: number; note?: string }>>;
   /** The person's setup task (the session that sets up the rest), kept so the app can show the checklist next to it. */
   task?: string;
@@ -440,7 +448,7 @@ export type Stored = {
 };
 export type ItemStatus = { id: ItemId; state: ItemState; by?: DoneBy; detail?: string; at?: number };
 
-/** One item's state: a passing check wins (done, by whoever marked it, else "detected"), then a mark, then "no", then a skip. */
+/** One item's state: a passing check wins (done, by whoever marked it, else "detected"), then a mark, then "no", then a skip, then running in the background. */
 export function resolveOne(id: ItemId, det: Detected | undefined, stored: Stored): ItemStatus {
   if (det?.na) return { id, state: 'na', detail: det.na };
   const mark = stored.done[id];
@@ -448,6 +456,8 @@ export function resolveOne(id: ItemId, det: Detected | undefined, stored: Stored
   if (mark) return { id, state: 'done', by: mark.by, detail: mark.note ?? det?.detail, at: mark.at };
   if (stored.declined?.[id]) return { id, state: 'declined', detail: det?.detail, at: stored.declined[id] };
   if (stored.skipped[id]) return { id, state: 'skipped', detail: det?.detail, at: stored.skipped[id] };
+  const run = stored.running?.[id];
+  if (run) return { id, state: 'running', detail: run.note ?? det?.detail, at: run.at };
   return { id, state: 'todo', detail: det?.detail };
 }
 
@@ -496,31 +506,49 @@ export function loginsState(vaults: { manager?: ManagerId }[]): Detected {
   return { ok: true, detail: `${labelOf(kinds[0])} connected` };
 }
 
-/** The items the setup agent still has to do: open, not skipped, not marked. */
-export const openItems = (items: SetupItem[], statuses: ItemStatus[]) => items.filter((i) => statuses.find((s) => s.id === i.id)?.state === 'todo');
+/** The items the setup agent still has to do: open (todo or running in the background), not skipped, not marked. */
+export const openItems = (items: SetupItem[], statuses: ItemStatus[]) =>
+  items.filter((i) => {
+    const st = statuses.find((s) => s.id === i.id)?.state;
+    return st === 'todo' || st === 'running';
+  });
 
-export type Action = 'done' | 'undone' | 'skip' | 'decline' | 'unskip';
-export const ACTIONS: Action[] = ['done', 'undone', 'skip', 'decline', 'unskip'];
+/** Whether an item has slow work that can run in the background while asking simpler questions (#1234). */
+export const hasBackgroundWork = (item: SetupItem): boolean => !!item.agent.background;
+
+export type Action = 'done' | 'undone' | 'skip' | 'decline' | 'unskip' | 'start';
+export const ACTIONS: Action[] = ['done', 'undone', 'skip', 'decline', 'unskip', 'start'];
 /** A change to the stored part. `by` only for done. */
 export function applyAction(s: Stored, id: ItemId, action: Action, by: 'agent' | 'person', note?: string, now = Date.now()): Stored {
   const skipped = { ...s.skipped };
   const declined = { ...(s.declined ?? {}) };
+  const running = { ...(s.running ?? {}) };
   const done = { ...s.done };
   if (action === 'done') {
     done[id] = { by, at: now, ...(note?.trim() ? { note: note.trim().slice(0, 200) } : {}) };
     delete skipped[id];
     delete declined[id];
-  } else if (action === 'undone') delete done[id];
-  else if (action === 'skip' || action === 'decline') {
+    delete running[id];
+  } else if (action === 'start') {
+    running[id] = { at: now, ...(note?.trim() ? { note: note.trim().slice(0, 200) } : {}) };
+    delete skipped[id];
+    delete declined[id];
+    delete done[id];
+  } else if (action === 'undone') {
+    delete done[id];
+    delete running[id];
+  } else if (action === 'skip' || action === 'decline') {
     (action === 'skip' ? skipped : declined)[id] = now;
     delete (action === 'skip' ? declined : skipped)[id];
     delete done[id];
+    delete running[id];
   } else {
     // unskip: back on the list, from "later" and from "no".
     delete skipped[id];
     delete declined[id];
+    delete running[id];
   }
-  return { ...s, skipped, declined, done };
+  return { ...s, skipped, declined, running, done };
 }
 
 // The file: <data>/setup-items.json (single user) or <data>/people/<person>/setup-items.json.
@@ -529,7 +557,14 @@ const fileOf = (person: string | null) => (person ? path.join(DATA_DIR, 'people'
 export function loadStored(person: string | null): Stored {
   try {
     const raw = JSON.parse(fs.readFileSync(fileOf(person), 'utf8')) as Partial<Stored>;
-    return { skipped: raw.skipped ?? {}, declined: raw.declined ?? {}, done: raw.done ?? {}, ...(typeof raw.task === 'string' ? { task: raw.task } : {}), ...(typeof raw.desktopAt === 'number' ? { desktopAt: raw.desktopAt } : {}) };
+    return {
+      skipped: raw.skipped ?? {},
+      declined: raw.declined ?? {},
+      running: raw.running ?? {},
+      done: raw.done ?? {},
+      ...(typeof raw.task === 'string' ? { task: raw.task } : {}),
+      ...(typeof raw.desktopAt === 'number' ? { desktopAt: raw.desktopAt } : {}),
+    };
   } catch {
     return { skipped: {}, done: {} };
   }

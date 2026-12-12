@@ -67,6 +67,23 @@ test('devices: one entry per token, each person gets only theirs', () => {
   assert.equal(JSON.parse(fs.readFileSync(path.join(process.env.TASKDESK_DATA!, 'push-devices.json'), 'utf8')).length, 1);
 });
 
+test('a list of phones that does not read is kept: register refuses, remove and sending leave it alone', () => {
+  const file = path.join(process.env.TASKDESK_DATA!, 'push-devices.json');
+  const tok = (c: string) => c.repeat(64);
+  registerDevice({ token: tok('e'), name: 'iPhone' }, 'ann');
+  for (const bad of ['[{"token":"eeee', '{"devices":[]}']) {
+    fs.writeFileSync(file, bad);
+    assert.throws(() => registerDevice({ token: tok('f'), name: 'new phone' }, 'bob'), /list of phones for notifications does not read/);
+    removeDevice(tok('e'));
+    assert.deepEqual(devicesFor({ owner: undefined }), [], 'sending sees no phones, and does not throw');
+    assert.equal(fs.readFileSync(file, 'utf8'), bad);
+  }
+  fs.rmSync(file);
+  registerDevice({ token: tok('e'), name: 'iPhone' }, 'ann');
+  assert.deepEqual(fs.readdirSync(process.env.TASKDESK_DATA!).filter((f) => f.endsWith('.tmp')), [], 'saved whole, no temp file left');
+  removeDevice(tok('e'));
+});
+
 test('the phone’s own switch: a muted device gets nothing, and turning it on again (the next registration) brings it back', () => {
   const tok = 'd'.repeat(64);
   registerDevice({ token: tok, name: 'muted', muted: true }, 'ann');

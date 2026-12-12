@@ -97,12 +97,13 @@ test('the view: waiting, running, failed with the fix of the provider, ready, jo
   assert.equal(c.viewOf({ ...base, server: { provider: 'unknown-cloud' } }, { now, checks: { tcp: 'fail' } }).fix.name, 'your provider');
 });
 
-test('every provider has a name and a fix that names all three ports', () => {
+test('every provider has a name and a fix that names all four ports', () => {
   for (const [id, p] of Object.entries(c.PROVIDERS)) {
     assert.ok(p.name, id);
     assert.match(p.fix, /443/, id);
     assert.match(p.fix, /3478/, id);
     assert.match(p.fix, /41642/, id);
+    assert.match(p.fix, /8444/, id);
   }
 });
 
@@ -254,7 +255,7 @@ test('the prompt for any agent: a server I have (the line) or a new one (the use
   assert.ok(text.includes(c.pasteFor(token, 'other', 'beta').trimEnd()), 'the cloud-config for a new server');
   assert.match(text, /already have a server/);
   assert.match(text, /No server yet/);
-  assert.match(text, /443\/tcp, 3478\/udp and 41642\/udp/);
+  assert.match(text, /443\/tcp, 8444\/tcp, 3478\/udp and 41642\/udp/);
   assert.match(text, /Never ask me to paste an API token/);
   assert.match(text, /wait for my OK/);
   assert.match(text, /bootstrap\.log/);

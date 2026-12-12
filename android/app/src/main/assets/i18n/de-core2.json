@@ -163,7 +163,7 @@
  "Day": "Tag",
  "Week": "Woche",
  "Month": "Monat",
- "{error} Join codes work once and for 30 minutes: make a new one in Settings › Taskdesk network › Add a phone.": "{error} Beitrittscodes gelten einmal und 30 Minuten lang: Erstelle einen neuen unter Einstellungen › Taskdesk-Netzwerk › Handy hinzufügen.",
+ "{error} Join codes work once and for 30 minutes: make a new one in Settings › Places › Taskdesk network › Add a phone.": "{error} Beitrittscodes gelten einmal und 30 Minuten lang: Erstelle einen neuen unter Einstellungen › Orte › Taskdesk-Netzwerk › Handy hinzufügen.",
  "Could not join": "Beitritt nicht möglich",
  "Could not read {name}.": "{name} konnte nicht gelesen werden.",
  "{name} is larger than 50 MB.": "{name} ist größer als 50 MB.",
@@ -354,5 +354,13 @@
  "Taskdesk is not reachable right now. Check your phone's connection.": "Taskdesk ist gerade nicht erreichbar. Prüf die Verbindung deines Handys.",
  "Taskdesk is not reachable right now. Is Tailscale on?": "Taskdesk ist gerade nicht erreichbar. Ist Tailscale an?",
  "{version} (build {build})": "{version} (Build {build})",
- "This app": "Diese App"
+ "This app": "Diese App",
+ "Shared page": "Geteilte Seite",
+ "The server did not share this page.": "Der Server hat diese Seite nicht geteilt.",
+ "not connected": "nicht verbunden",
+ "Link copied. It opens in the Taskdesk apps.": "Link kopiert. Er öffnet sich in den Taskdesk-Apps.",
+ "This page could not be shared with your phone ({why}).": "Diese Seite konnte nicht mit deinem Handy geteilt werden ({why}).",
+ "Sharing this page with your phone…": "Diese Seite wird mit deinem Handy geteilt …",
+ "The preview in the phone app can only load pages, not send forms.": "Die Vorschau in der Handy-App kann nur Seiten laden, keine Formulare senden.",
+ "This page is on your Taskdesk server. Open it in the desktop app or in a browser on the server's network.": "Diese Seite ist auf deinem Taskdesk-Server. Öffne sie in der Desktop-App oder in einem Browser im Netzwerk des Servers."
 }

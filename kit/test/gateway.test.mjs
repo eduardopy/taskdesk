@@ -609,7 +609,7 @@ test('a protected connector: tools list without approval, calls only with one, r
     assert.deepEqual(list.result.tools.map(t => t.name), ['peek', 'poke'])
     assert.ok(fs.existsSync(path.join(store.dir, 'protected-cache', 'priv.json')), 'the list is kept for later sessions')
     const blocked = await (await post(url, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'peek', arguments: {} } })).json()
-    assert.match(blocked.error.message, /protected/)
+    assert.match(blocked.error.message, /Asks you.*approves it on their phone/)
     const grant = { 'x-taskdesk-grant': 'grant_abc123', 'x-taskdesk-grant-token': 'access-token-xyz', 'x-taskdesk-grant-mode': 'read', 'x-taskdesk-grant-expires': String(Date.now() + 60_000) }
     const peek = await (await post(url, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'peek', arguments: {} } }, TOKEN, grant)).json()
     assert.deepEqual(JSON.parse(peek.result.content[0].text), { MS365_MCP_OAUTH_TOKEN: 'access-token-xyz' })
@@ -641,6 +641,31 @@ test('protect add writes a protected connector that is never registered for Clau
   assert.equal((fs.statSync(path.join(dir, 'me@example.com.json')).mode & 0o777).toString(8), '600')
 })
 
+test('a connector at "Never for agents": not listed, every call refused; setLevel takes it out of Claude Code and back', async () => {
+  const { g, u: base } = await start({ on: { type: 'stdio', command: process.execPath, args: [fakeServer] }, off: { type: 'stdio', command: process.execPath, args: [fakeServer], level: 'never' } })
+  try {
+    const list = await (await fetch(`${base}/connectors`, { headers: { authorization: `Bearer ${TOKEN}` } })).json()
+    assert.deepEqual(list.connectors, ['on'])
+    const r = await (await post(`${base}/mcp/off`, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } })).json()
+    assert.match(r.error.message, /turned off for agents/)
+  } finally {
+    await g.close()
+  }
+  const { setLevel } = await import('../lib/connectors.mjs')
+  let all = { slack: { type: 'http', url: 'https://mcp.example.com/mcp' }, 'google-private': { type: 'stdio', protected: { provider: 'google' } } }
+  const calls = []
+  const io = { load: () => structuredClone(all), store: x => (all = x), reg: n => calls.push(`reg ${n}`), unreg: n => calls.push(`unreg ${n}`) }
+  assert.equal(setLevel('slack', 'never', io), 'never')
+  assert.equal(all.slack.level, 'never')
+  assert.equal(setLevel('slack', 'free', io), 'free')
+  assert.equal(all.slack.level, undefined)
+  assert.deepEqual(calls, ['unreg slack', 'reg slack'])
+  // "Asks you" is not a kit level; a protected connector's level is Taskdesk's (server/vault.ts).
+  assert.throws(() => setLevel('slack', 'approval', io), /Asks you/)
+  assert.throws(() => setLevel('google-private', 'never', io), /phone/)
+  assert.throws(() => setLevel('nope', 'never', io), /No connector/)
+})
+
 test('ensureToken: a server set up without a Mac makes its own gateway key, once; never without a gateway of its own', () => {
   let kept = null
   const store = { get: () => kept, set: v => (kept = v) }
@@ -654,4 +679,31 @@ test('ensureToken: a server set up without a Mac makes its own gateway key, once
   // Another writer made one at the same moment and won: the stored key comes back, not the one made here.
   let stored = null
   assert.equal(gw.ensureToken({ get: () => stored, set: () => (stored = 'the-other-writers'), person: 'alice' }), 'the-other-writers')
+})
+
+test('a stdio connector that does not start or exits at once: the call fails fast and the gateway keeps running', async () => {
+  const dispatch = path.join(root, 'dispatch.sh')
+  // `<runCommand> <name>`: "gone" execs a binary that is not there, "quits" exits before reading, "ok" is the fake server.
+  fs.writeFileSync(dispatch, `#!/bin/sh\ncase "$1" in\n  gone) exec ${JSON.stringify(path.join(root, 'no-such-binary'))} ;;\n  quits) exit 3 ;;\n  *) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeServer)} ;;\nesac\n`, { mode: 0o755 })
+  const { g, u } = await start({ gone: { type: 'stdio', command: 'x' }, quits: { type: 'stdio', command: 'x' }, ok: { type: 'stdio', command: 'x' } }, {
+    runCommand: () => [dispatch],
+  })
+  const notThere = { gone: { type: 'stdio', command: 'x' } }
+  const missing = await start(notThere, { runCommand: () => [path.join(root, 'no-such-binary')] })
+  try {
+    const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'c', version: '1' } } }
+    const t0 = Date.now()
+    const gone = await (await post(`${missing.u}/mcp/gone`, init)).json()
+    assert.ok(Date.now() - t0 < 10_000, 'a spawn error fails the call at once, not after the 120 s initialize timeout')
+    assert.match(gone.error?.message ?? '', /did not start|stopped/, JSON.stringify(gone))
+    await post(`${u}/mcp/gone`, init)
+    await post(`${u}/mcp/quits`, init)
+    // Give an EPIPE on the dead child's stdin a moment to surface.
+    await new Promise(r => setTimeout(r, 200)) // allow: negative check that a late EPIPE does not end the gateway
+    const ok = await (await post(`${u}/mcp/ok`, init)).json()
+    assert.equal(ok.result.serverInfo.name, 'fake', 'the gateway still serves its other connectors')
+  } finally {
+    await g.close()
+    await missing.g.close()
+  }
 })

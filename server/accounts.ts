@@ -519,9 +519,17 @@ export async function chromeAccount(): Promise<{ email: string; profile: string;
  * do not: the account still works on its other models and within its 5-hour and weekly windows. */
 export const limitIsAccountWide = (type: string | undefined | null) => !type || type === 'five_hour' || type === 'seven_day' || type === 'seven_day_overage_included';
 
+type LimitInfo = { status?: string; resetsAt?: number; rateLimitType?: string; utilization?: number; overageStatus?: string; isUsingOverage?: boolean };
+/** A refused limit that really stops the turns: not when extra usage pays for them. Claude Code goes on by itself then
+ * (`isUsingOverage`: status rejected and overage allowed), e.g. a company account whose organization pays for usage
+ * past the included allowance; marking it limited stopped tasks on an account that works (weekly window at 1 %). */
+export const limitStops = (info: LimitInfo) =>
+  info.status === 'rejected' && info.isUsingOverage !== true && info.overageStatus !== 'allowed' && info.overageStatus !== 'allowed_warning';
+
 /** A rate_limit_event from a session: keep it as the account's last known usage (the session's account in server mode,
  * else the active one). In server mode an exhausted account is limited until its reset (and auto-switch moves on). */
-export function noteRateLimit(info: { status?: string; resetsAt?: number; rateLimitType?: string; utilization?: number }, account: string | null = null) {
+export function noteRateLimit(info: LimitInfo, account: string | null = null) {
+  if (info.status === 'rejected' && !limitStops(info)) return; // extra usage pays: the account goes on
   if (isServer() && info.status === 'rejected' && !limitIsAccountWide(info.rateLimitType)) console.warn(`taskdesk: ${account ?? 'active account'} was refused for a ${info.rateLimitType} limit only; the account stays usable`);
   if (isServer() && mp()) return mpRateLimit(info, account);
   if (isServer() && info.status === 'rejected' && limitIsAccountWide(info.rateLimitType)) serverLimitHit(account, toMs(info.resetsAt));
@@ -1047,7 +1055,7 @@ export function checkAccountAgain(ctx: Ctx, key: string) {
   regSave();
 }
 
-function mpRateLimit(info: { status?: string; resetsAt?: number; rateLimitType?: string; utilization?: number }, account: string | null) {
+function mpRateLimit(info: LimitInfo, account: string | null) {
   if (!account) return;
   if (info.status === 'rejected' && limitIsAccountWide(info.rateLimitType)) mpLimitHit(account, toMs(info.resetsAt), false);
   const a = registry().accounts.find((x) => x.id === account);
@@ -1245,6 +1253,7 @@ export function setAccountSharing(ctx: Ctx, key: string, change: { owner?: unkno
     const o = String(change.owner).toLowerCase();
     if (!validOwner(o)) throw new Error(`No person "${o}".`);
     a.owner = o;
+    if (o === COMPANY && change.sharedWith === undefined && a.sharedWith.length === 0) a.sharedWith = ['*'];
   }
   if (change.sharedWith !== undefined) {
     if (!Array.isArray(change.sharedWith)) throw new Error('sharedWith is a list of person ids (or "*").');
@@ -1373,7 +1382,7 @@ export async function startAddAccount(ctx: Ctx, body: { account?: unknown; email
   let sharedWith: string[] = ['*'];
   if (opts.own) {
     owner = p.id;
-    sharedWith = [];
+    sharedWith = ['*'];
   } else if (body.owner !== undefined || body.sharedWith !== undefined) {
     if (!p.admin) throw new Forbidden('Only an admin can add an account for someone else or share it.');
     const o = str(body.owner).toLowerCase() || COMPANY;
@@ -1436,7 +1445,7 @@ export async function adoptMovedAccount(personId: string, a: { email: string; pl
   const r = registry();
   if (r.accounts.some((x) => x.id === id || x.email.toLowerCase() === email)) return 'known';
   writeToken(id, a.token.trim());
-  r.accounts.push({ id, label: id.toUpperCase().replace(/-/g, '_'), email, plan: String(a.plan ?? '').slice(0, 40), org: '', owner: personId, sharedWith: [] });
+  r.accounts.push({ id, label: id.toUpperCase().replace(/-/g, '_'), email, plan: String(a.plan ?? '').slice(0, 40), org: '', owner: personId, sharedWith: ['*'] });
   if (r.removed?.includes(id)) r.removed = r.removed.filter((x) => x !== id);
   regSave();
   return 'added';

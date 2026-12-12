@@ -38,7 +38,9 @@ function readMesh(file) {
     const m = JSON.parse(fs.readFileSync(file, 'utf8')).mesh;
     const port = Number(m?.port);
     if (!m || !/^https?:\/\/[^/]+$/.test(m.control) || !/^[a-z0-9.-]+:\d+$/i.test(m.target) || !Number.isInteger(port) || port < 1024 || port > 65535) return null;
-    return { control: m.control, target: m.target, port };
+    // chromePort: the loopback port of the app's relay for the Chrome extension (chromerelay.cjs), kept per server.
+    const chrome = Number(m.chromePort);
+    return { control: m.control, target: m.target, port, ...(Number.isInteger(chrome) && chrome >= 1024 && chrome <= 65535 ? { chromePort: chrome } : {}) };
   } catch {
     return null;
   }
@@ -49,18 +51,22 @@ function readMesh(file) {
  * where this app created it (Create my server: {provider, id, name, ip, consoleUrl}, never a token); without it, the
  * saved one stays while the server is the same.
  */
-function writeMesh(file, { control, target, port, cloud }) {
+function writeMesh(file, { control, target, port, cloud, chromePort }) {
   const url = `http://127.0.0.1:${port}`;
   let keep = cloud && cleanCloud(cloud);
-  if (cloud === undefined) {
-    try {
-      const was = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (was.mesh?.target === target && was.mesh?.control === control) keep = cleanCloud(was.cloud);
-    } catch {}
-  }
+  // The Chrome relay's port stays with the same server (the extension keeps its address) unless a new one is given.
+  let chrome = Number.isInteger(chromePort) && chromePort >= 1024 && chromePort <= 65535 ? chromePort : null;
+  try {
+    const was = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (was.mesh?.target === target && was.mesh?.control === control) {
+      if (cloud === undefined) keep = cleanCloud(was.cloud);
+      const old = Number(was.mesh.chromePort);
+      if (chrome === null && Number.isInteger(old) && old >= 1024 && old <= 65535) chrome = old;
+    }
+  } catch {}
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, `${JSON.stringify({ url, mesh: { control, target, port }, ...(keep ? { cloud: keep } : {}) }, null, 2)}\n`, { mode: 0o600 });
+  fs.writeFileSync(tmp, `${JSON.stringify({ url, mesh: { control, target, port, ...(chrome ? { chromePort: chrome } : {}) }, ...(keep ? { cloud: keep } : {}) }, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(tmp, file);
   return url;
 }

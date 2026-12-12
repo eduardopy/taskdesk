@@ -310,7 +310,7 @@ fun TaskListScreen(
                             val unread = Unread.isUnread(t, pinWho)
                             val seen = if (pick != null || offline || t.status == "archived") null else onSeen
                             SwipeRow(t, if (own) onRowAction else null, Pins.isPinned(t, pinWho), pin, unread, seen) { menu ->
-                                TaskRow(t, v, unread = unread, owner = dev.taskdesk.mobile.PeopleRules.teammate(t, viewer, people), onClick = { onOpen(t.id) }, onLongClick = menu)
+                                TaskRow(t, v, unread = unread, owner = dev.taskdesk.mobile.PeopleRules.rowOwner(t, viewer, people, everyone), onClick = { onOpen(t.id) }, onLongClick = menu)
                             }
                             HorizontalDivider(color = p.line, modifier = Modifier.padding(start = 16.dp))
                         }
@@ -483,6 +483,22 @@ internal fun rowWave(ms: Long, dot: Int): Float {
     return (tri * tri * (3 - 2 * tri)).toFloat()
 }
 
+/** Three waving dots: the app's one sign that an agent works (a task row's mark, the chat's Working line). The wave
+ * runs on the wall clock, not on each view's own start, so every working sign waves in step (web `RowMark`: 1.6 s, a
+ * dot every 0.2 s). */
+@Composable
+fun WorkWave(modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { withFrameNanos { now = System.currentTimeMillis() } } }
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+        for (i in 0..2) {
+            val w = rowWave(now, i)
+            Box(Modifier.offset(y = (-3f * w).dp).size(5.dp).background(p.live.copy(alpha = 0.3f + 0.7f * w), CircleShape))
+        }
+    }
+}
+
 /** The status icon at the start of a task row (web/rowstatus.ts `rowMark`; the desktop's Lucide icons, drawn with the
  * nearest Material ones): a circle ? when it is the person's turn, a key for a passkey, a circled check when done, an
  * alert circle for an error, a gauge for a limit, three waving dots while it works. No filled disc. */
@@ -491,16 +507,7 @@ private fun RowMark(mark: RowStatus.Mark) {
     val p = LocalPalette.current
     val box = Modifier.size(26.dp)
     if (mark == RowStatus.Mark.WORKING) {
-        // The wave runs on the wall clock, not on each row's own start, so every working row waves in step
-        // (web `RowMark`: 1.6 s, a dot every 0.2 s).
-        var now by remember { mutableStateOf(System.currentTimeMillis()) }
-        LaunchedEffect(Unit) { while (true) { withFrameNanos { now = System.currentTimeMillis() } } }
-        Row(box, horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-            for (i in 0..2) {
-                val w = rowWave(now, i)
-                Box(Modifier.offset(y = (-3f * w).dp).size(5.dp).background(p.live.copy(alpha = 0.3f + 0.7f * w), CircleShape))
-            }
-        }
+        WorkWave(box)
         return
     }
     val (icon, tint) = when (mark) {
@@ -555,15 +562,23 @@ internal fun ago(at: Long, now: Long = System.currentTimeMillis()): String {
     return DateUtils.getRelativeTimeSpanString(at, now, DateUtils.MINUTE_IN_MILLIS).toString()
 }
 
-/** Whose task it is, on a shared server: the initial in the person's color, then the name (the iPhone's OwnerBadge). */
+/** Whose task it is, on a shared server: the person's profile picture (else the initial in their color), then the name
+ *  (the iPhone's OwnerBadge). */
 @Composable
 fun OwnerBadge(person: dev.taskdesk.mobile.api.PersonItem, showName: Boolean = true) {
     val p = LocalPalette.current
     val color = person.color?.takeIf { it.length == 7 && it.startsWith("#") }?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: p.inkMuted
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = tr("{name}'s task", "name" to person.name) }) {
-        Box(Modifier.size(16.dp).background(color, CircleShape), contentAlignment = Alignment.Center) {
-            Text(person.initial, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 10.sp, lineHeight = 10.sp)
+        Box(Modifier.size(16.dp).clip(CircleShape).background(color, CircleShape), contentAlignment = Alignment.Center) {
+            val media = dev.taskdesk.mobile.ui.LocalMedia.current
+            // A picture that does not load leaves the initial (MediaLoader.avatar, kept per address).
+            val pic by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, person.avatar) {
+                value = person.avatar?.let { media.avatar(it) }
+            }
+            val shown = pic
+            if (shown != null) androidx.compose.foundation.Image(shown, null, Modifier.size(16.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+            else Text(person.initial, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 10.sp, lineHeight = 10.sp)
         }
         if (showName) Text(person.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = p.inkMuted, maxLines = 1)
     }

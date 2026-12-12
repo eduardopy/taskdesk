@@ -48,13 +48,15 @@ const HINTS = {
 
 /** Why the server failed while the internet works: one title and hint per reason (probeServer's `reason`). */
 const SERVER = {
-  tailscale: ['Tailscale is off on this computer', 'The server is on your tailnet. Turn Tailscale on (menu bar) and Taskdesk connects by itself.'],
+  tailscale: ['Tailscale is off on this computer', 'The server is on your tailnet. Turn Tailscale on and Taskdesk connects by itself.'],
   name: ['The server’s name does not resolve', 'Check the server address, or that Tailscale (or your VPN) is connected.'],
   timeout: ['The server does not answer', 'There is no route to it: Tailscale or the VPN is not connected, or the server is down.'],
   refused: ['The server refuses the connection', 'The machine is up, but Taskdesk is not running on it.'],
   tls: ['Secure connection to the server failed', 'Its certificate is not valid for this address.'],
   http: ['The server has a problem', 'It answered with an error; it is probably restarting after an update.'],
   mesh: ['The Taskdesk network is not running', 'The app’s network helper did not start. Quit and open Taskdesk again.'],
+  // The server is on the Taskdesk network (no Tailscale, no VPN): the helper runs, but finds no way to the server.
+  meshroute: ['The server does not answer over the Taskdesk network', 'The app’s network helper runs, but finds no way to the server. The server may be down, or its port 443 blocked from outside.'],
   unknown: ['Can’t reach the Taskdesk server', 'Your internet works, but the server does not answer.'],
 };
 
@@ -131,6 +133,8 @@ async function probeServer({ url, headers = {}, mesh = false, ensureMesh = async
   }
   try {
     const res = await fetchFn(`${url}/`, { headers, cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
+    // The helper's proxy answers 502 with X-Taskdesk-Net-Error when it found no way to the server (docs/mesh.md).
+    if (mesh && res.status === 502 && res.headers?.get?.('x-taskdesk-net-error')) return { ok: false, reason: 'meshroute', tailscale };
     if (res.status >= 500) return { ok: false, reason: 'http', status: res.status, tailscale };
     return { ok: true, tailscale };
   } catch (err) {
@@ -138,6 +142,8 @@ async function probeServer({ url, headers = {}, mesh = false, ensureMesh = async
     // On a tailnet, a name that does not resolve or a dead route both mean Tailscale is off when this computer has
     // no tailnet address at all.
     if (tailscale === false && ['name', 'timeout', 'unknown'].includes(reason)) reason = 'tailscale';
+    // On the Taskdesk network Tailscale and VPNs do not matter: no answer means the helper found no way to the server.
+    if (mesh && ['name', 'timeout', 'unknown'].includes(reason)) reason = 'meshroute';
     return { ok: false, reason, tailscale };
   }
 }

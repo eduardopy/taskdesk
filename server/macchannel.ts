@@ -29,6 +29,8 @@ import type { Ctx } from './ctx.ts';
 import { isMultiplayer, personByLogin } from './people.ts';
 import { viaSocket as viaServe } from './routes/router.ts';
 import { DATA_DIR, addEvent, broadcast, getEvents, getTask, listTasks, patchEvent, type Command } from './store.ts';
+import { mcpTokenOk } from './authz.ts';
+import { mcpDispatch } from './mcpdispatch.ts';
 import { afterCardCommand } from './asks.ts';
 import { type MacAction, actionLabel } from './macactions.ts';
 import type { RelayRequest } from './passkey.ts';
@@ -313,7 +315,7 @@ export async function identify(req: http.IncomingMessage, ctx: Ctx): Promise<Mac
     return { id: 'test-mac', name: process.env.TASKDESK_DEMO_MAC_NAME || 'test-mac' };
   }
   // Only serve's socket (TASKDESK_SOCKET): there X-Forwarded-For is serve's. Not the TCP port, not the admin socket.
-  if (!viaServe(req)) return 'Connect through the server’s Tailscale address.';
+  if (!viaServe(req)) return 'Connect through the server’s private network (the Taskdesk network or its Tailscale address).';
   const ip = forwardedFor(req);
   if (!ip) return 'No client address.';
   const w = await whois(ip);
@@ -369,7 +371,7 @@ export function setAwayMs(ms: number) {
 const BEAT_MS = 25_000;
 const SILENT_MS = 75_000;
 /** What the Mac told about itself (hello, then every minute): what it can do, its home folder, memory and load. */
-export type MacInfo = { caps: string[]; home: string | null; guard?: { on: boolean; paired: boolean; phone?: string; mac: string; grants?: string[] }; memTotalMb?: number; memAvailableMb?: number; cpus?: number; load?: number; cpuPct?: number; diskFree?: number; diskTotal?: number };
+export type MacInfo = { caps: string[]; home: string | null; /** Its service's port and Node (an agent's tool bridges there, cap mcp-relay). */ port?: number; node?: string; guard?: { on: boolean; paired: boolean; phone?: string; mac: string; grants?: string[] }; memTotalMb?: number; memAvailableMb?: number; cpus?: number; load?: number; cpuPct?: number; diskFree?: number; diskTotal?: number };
 type Conn = { ws: WebSocket; person: string | null; node: MacNode; host: string; version: string; agent: string | null; ready: boolean; procs: Map<string, MacProc>; since: number; info: MacInfo };
 /** Live connections per person (person key → mac node id → Conn). */
 const conns = new Map<string, Map<string, Conn>>();
@@ -569,7 +571,14 @@ export const setGuardHello = (fn: GuardHello) => void (guardHello = fn);
 
 /** The upgrade to /macchannel (index.ts). */
 export async function handleMacUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer, ctx: Ctx) {
+  // identify() takes a moment (tailscale whois): a computer that gave up meanwhile has closed the socket, and a write
+  // to it then fails with EPIPE. Without a listener that error ended the whole service.
+  socket.on('error', () => {});
   const who = await identify(req, ctx).catch((e) => (e as Error).message);
+  if (socket.destroyed || !socket.writable) {
+    socket.destroy();
+    return;
+  }
   if (typeof who === 'string') {
     console.log(`[mac] refused a connection: ${who}`);
     socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
@@ -765,6 +774,29 @@ function attach(ws: WebSocket, person: string | null, node: MacNode) {
           if (l) given.add(l.account);
           send({ t: 'answer', id, ...(l ?? {}) });
         });
+      return;
+    }
+    // An agent of a task that runs on this computer (runner.ts acpTurn, the "my computer" place) calls its Taskdesk
+    // tools: only for a task of this connection's person, with that task's token (authz.ts).
+    if (m.t === 'mcp' && typeof m.id === 'string' && conn.ready) {
+      const r = m as { id: string; task?: unknown; connector?: unknown; token?: unknown; body?: unknown };
+      const task = typeof r.task === 'string' ? getTask(r.task) : undefined;
+      const channelMcp = mcpDispatch();
+      // Only while the task runs on this computer (its place, a turn going): an old token found there later is no key.
+      if (!task || (task.owner ?? null) !== conn.person || task.place !== 'my-mac' || !task.busy || !channelMcp || !mcpTokenOk(task.id, r.token)) {
+        send({ t: 'answer', id: r.id, error: 'Forbidden: not a running task of this person on this computer, or a wrong token.', forbidden: true });
+        return;
+      }
+      const id = r.body && typeof r.body === 'object' && !Array.isArray(r.body) ? (r.body as { id?: unknown }).id : undefined;
+      void channelMcp(task.id, typeof r.connector === 'string' ? r.connector : '', r.body)
+        .then((body) => {
+          // A message over the channel's limit (4 MB) would close the channel and end every session there: this one
+          // call gets an error instead.
+          const out = JSON.stringify({ t: 'answer', id: r.id, body });
+          if (out.length <= MCP_ANSWER_MAX) return conn.ws.send(out);
+          send({ t: 'answer', id: r.id, body: { jsonrpc: '2.0', id: id ?? null, error: { code: -32000, message: `Taskdesk: the tool's answer (${Math.round(out.length / 2 ** 20)} MB) is too large for the connection to this computer. Ask for less at once.` } } });
+        })
+        .catch((e) => send({ t: 'answer', id: r.id, error: (e as Error).message }));
       return;
     }
     if (m.t === 'claude-accounts' && typeof m.id === 'string' && conn.ready) {
@@ -1244,7 +1276,10 @@ export function askMacCard(taskId: string, why: string, cmd: Command, offline: b
 // ---------------------------------------------------------------------------------------------------------------
 // Running
 
-export type MacCommand = { command: string; cwd?: string; action?: MacAction; secret?: boolean; timeoutMs?: number; mac?: string };
+/** What Taskdesk's own step is for, so the computer's question names it in plain words instead of only the script
+ *  (electron/computeragent.cjs `confirmText`: a fixed list, the server sends no free text). */
+export type MacPurpose = 'import-scan' | 'import-copy';
+export type MacCommand = { command: string; cwd?: string; action?: MacAction; secret?: boolean; timeoutMs?: number; mac?: string; purpose?: MacPurpose };
 
 /** Runs one command (or action) on the person's Mac (a specific one via `cmd.mac`, else the default Mac) and logs it. Never throws: errors come back in the result. */
 export async function runOnMac(person: string | null, taskId: string, cmd: MacCommand, approvedBy: string): Promise<MacResult> {
@@ -1265,6 +1300,7 @@ export async function runOnMac(person: string | null, taskId: string, cmd: MacCo
     const base = cmd.action
       ? { t: 'action', id, name: cmd.action.name, args: cmd.action.args ?? {} }
       : { t: 'run', id, command: cmd.command, ...(cmd.cwd ? { cwd: cmd.cwd } : {}) };
+    if (cmd.purpose) Object.assign(base, { purpose: cmd.purpose });
     const context = jobContext(person, taskId);
     // Mac guard: the grant of this task for this Mac (asked on the Mac / iPhone when there is none).
     const scope = scopeOf(base);
@@ -1551,6 +1587,8 @@ function macInfo(m: Partial<Record<keyof MacInfo, unknown>>): Partial<MacInfo> {
     if (typeof g.phone === 'string' && /^[A-Za-z0-9+/=]{80,100}$/.test(g.phone)) out.guard.phone = g.phone;
     if (Array.isArray(g.grants)) out.guard.grants = g.grants.filter((x): x is string => typeof x === 'string').slice(0, 200);
   }
+  if (Number.isInteger(m.port) && (m.port as number) > 0 && (m.port as number) < 65536) out.port = m.port as number;
+  if (typeof m.node === 'string' && /^(\/|[A-Za-z]:\\)/.test(m.node) && m.node.length < 300 && !/[\n\r]/.test(m.node)) out.node = m.node;
   for (const k of ['memTotalMb', 'memAvailableMb', 'cpus', 'load', 'cpuPct', 'diskFree', 'diskTotal'] as const) if (num(m[k]) !== undefined) out[k] = num(m[k]);
   return out;
 }
@@ -1662,11 +1700,17 @@ export type MacSpawn = {
   label: string;
   /** Which paired Mac node id to run on (default: the person's default Mac). */
   mac?: string;
-  /** 'tool': an MCP server (Cua Driver, …): keeps the Mac awake only while used (awakelease.ts). */
-  kind?: 'session' | 'tool';
+  /** 'tool': an MCP server (Cua Driver, …): keeps the Mac awake only while used (awakelease.ts). 'agent': another
+   *  agent's session (Antigravity, an ACP agent), which gets its own key and settings (macagent.ts agentEnvOk). */
+  kind?: 'session' | 'tool' | 'agent';
+  /** Taskdesk's own step: the computer's question says what it is for (MacPurpose). */
+  purpose?: MacPurpose;
 };
 
 /** Starts a process on the person's Mac. Never throws: when it cannot start, the process ends with an error. */
+/** The largest tool answer sent to a computer at once (its socket takes 4 MB per message). */
+const MCP_ANSWER_MAX = 3.5 * 2 ** 20;
+
 export function spawnOnMac(person: string | null, o: MacSpawn): MacProc {
   const conn = o.mac ? connFor(person, o.mac, false) : connFor(person, null, false);
   const id = randomUUID();
@@ -1683,7 +1727,7 @@ export function spawnOnMac(person: string | null, o: MacSpawn): MacProc {
   conn.procs.set(id, p);
   const started = Date.now();
   p.once('exit', (code: number | null) => log({ at: started, person: keyOf(person), taskId: o.taskId, command: o.label, mac: conn.host, approvedBy: 'task on the computer', exitCode: code, ms: Date.now() - started }));
-  const msg = { t: 'spawn', id, argv: o.argv, ...(o.kind ? { kind: o.kind } : {}), ...(o.script ? { script: o.script } : {}), cwd: o.cwd, env: o.env ?? {}, ...jobContext(person, o.taskId) };
+  const msg = { t: 'spawn', id, argv: o.argv, ...(o.kind ? { kind: o.kind } : {}), ...(o.script ? { script: o.script } : {}), ...(o.purpose ? { purpose: o.purpose } : {}), cwd: o.cwd, env: o.env ?? {}, ...jobContext(person, o.taskId) };
   // Mac guard: the grant of this task for this Mac first (asked on the Mac / iPhone when there is none); stdin waits in the meantime.
   // Without a guard on that Mac it starts at once, as before.
   const scope = macGuardOf(person, macId)?.on ? scopeOf(msg) : null;

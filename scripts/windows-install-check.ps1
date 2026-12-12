@@ -10,7 +10,9 @@ param(
   [Parameter(Mandatory)] [string] $VersionA,
   [string] $B,
   [string] $VersionB,
-  [switch] $Clean
+  [switch] $Clean,
+  # A's TaskdeskSetup.exe is our starter (scripts/windows-setup): install it twice at once, then once more over it.
+  [switch] $Starter
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/windows-props.ps1"
@@ -33,8 +35,18 @@ function Wait-For([string] $what, [scriptblock] $ok, [int] $seconds = 180) {
   throw "Timed out: $what"
 }
 
-# 1. Install A (silent, per person, no admin).
-Start-Process -FilePath (Join-Path $A 'TaskdeskSetup.exe') -ArgumentList '--silent' -Wait
+# 1. Install A (silent, per person, no admin). With -Starter twice at once: the second waits for the first (one
+# setup at a time) and then finds it installed; both end with 0.
+$setupA = Join-Path $A 'TaskdeskSetup.exe'
+if ($Starter) {
+  $one = Start-Process -FilePath $setupA -ArgumentList '--silent' -PassThru
+  $two = Start-Process -FilePath $setupA -ArgumentList '--silent' -PassThru
+  $one.WaitForExit(); $two.WaitForExit()
+  if ($one.ExitCode -ne 0 -or $two.ExitCode -ne 0) { throw "Two setups at once ended with $($one.ExitCode) and $($two.ExitCode)" }
+  Write-Host 'ok: two setups at once'
+} else {
+  Start-Process -FilePath $setupA -ArgumentList '--silent' -Wait
+}
 Wait-For "app-$VersionA installed" { Test-Path (Join-Path $root "app-$VersionA\Taskdesk.exe") }
 Wait-For 'Update.exe' { Test-Path (Join-Path $root 'Update.exe') }
 $programs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
@@ -53,6 +65,38 @@ function Check-Shortcut([string] $when) {
   Write-Host "ok: shortcut ($when) id $id, icon $icon"
 }
 Check-Shortcut 'installed'
+
+# 1b. With -Starter: the setup run again over the installed version leaves the install alone (Squirrel's own setup
+# deleted the whole folder and installed anew, ending a running app).
+if ($Starter) {
+  $mark = Join-Path $root 'kept-by-setup.txt'
+  Set-Content -Path $mark -Value 'x'
+  $again = Start-Process -FilePath $setupA -ArgumentList '--silent' -PassThru -Wait
+  if ($again.ExitCode -ne 0) { throw "The setup over the installed app ended with $($again.ExitCode)" }
+  if (-not (Test-Path $mark)) { throw 'The setup over the installed app installed it anew' }
+  Remove-Item $mark
+  Write-Host 'ok: setup over the installed version changes nothing'
+
+  # 1c. Uninstalled through Windows (Settings > Apps runs Update.exe --uninstall), with files left behind: the setup
+  # installs anew instead of starting a Taskdesk that is no longer there (it ended without a word, #1848).
+  $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\taskdesk'
+  if (-not (Test-Path $entry)) { throw 'No uninstall entry after the install' }
+  Start-Process -FilePath (Join-Path $root 'Update.exe') -ArgumentList '--uninstall' -Wait
+  Wait-For 'uninstall entry gone' { -not (Test-Path $entry) }
+  # The uninstall removes the whole install folder once Update.exe has ended (uninstallCleanup in electron/updater.cjs);
+  # the settings in %APPDATA%\Taskdesk stay.
+  Wait-For 'install folder gone after the uninstall' { -not (Test-Path $root) } 60
+  # What an uninstall of an older app left behind: Update.exe and an app folder with Taskdesk.exe.
+  $left = Join-Path $root "app-$VersionA"
+  New-Item -ItemType Directory -Force -Path $left | Out-Null
+  Set-Content -Path (Join-Path $left 'Taskdesk.exe') -Value 'left over'
+  Set-Content -Path (Join-Path $root 'Update.exe') -Value 'left over'
+  $re = Start-Process -FilePath $setupA -ArgumentList '--silent' -PassThru -Wait
+  if ($re.ExitCode -ne 0) { throw "The setup after an uninstall ended with $($re.ExitCode)" }
+  Wait-For 'installed again after an uninstall' { (Test-Path $entry) -and ((Get-Item (Join-Path $left 'Taskdesk.exe')).Length -gt 1MB) }
+  Wait-For 'Start menu shortcut again' { Get-ChildItem -Path $programs -Recurse -Filter 'Taskdesk*.lnk' -ErrorAction SilentlyContinue }
+  Check-Shortcut 'installed again'
+}
 
 # 2. The installed exe carries our icon and version (rcedit), not Electron's.
 $info = (Get-Item (Join-Path $root "app-$VersionA\Taskdesk.exe")).VersionInfo

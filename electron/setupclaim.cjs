@@ -211,24 +211,24 @@
 
   /**
    * What to open in the cloud provider's firewall, per provider (the server guesses its provider, setup-report.mjs
-   * guessProvider). The Taskdesk network needs 443/tcp (Headscale, Let's Encrypt), 3478/udp (STUN) and 41642/udp
-   * (direct connections); ufw on the server is opened by mesh.sh itself.
+   * guessProvider). The Taskdesk network needs 443/tcp (Headscale, Let's Encrypt), 8444/tcp (connector sign-ins coming back,
+   * server/signinreturn.ts), 3478/udp (STUN) and 41642/udp (direct connections); ufw on the server is opened by mesh.sh itself.
    */
-  const PORTS = '443/tcp, 3478/udp and 41642/udp';
+  const PORTS = '443/tcp, 8444/tcp, 3478/udp and 41642/udp';
   const PROVIDERS = {
-    hostinger: { name: 'Hostinger', fix: 'In hPanel open VPS › your server › Security › Firewall. Add three Accept rules from any source: TCP 443, UDP 3478 and UDP 41642, then sync the firewall to this server (or turn the firewall off for it).' },
-    aws: { name: 'AWS', fix: 'In the EC2 console open Instances › this instance › Security › its security group › Edit inbound rules. Add HTTPS (TCP 443), Custom UDP 3478 and Custom UDP 41642, each from 0.0.0.0/0 and ::/0. On Lightsail: the instance › Networking › IPv4 (and IPv6) firewall, add TCP 443, UDP 3478 and UDP 41642.' },
-    gcp: { name: 'Google Cloud', fix: 'In VPC network › Firewall create a rule: direction Ingress, targets "All instances in the network" (or this VM’s network tag), source 0.0.0.0/0, protocols tcp:443, udp:3478 and udp:41642. Or: gcloud compute firewall-rules create taskdesk --allow=tcp:443,udp:3478,udp:41642 --source-ranges=0.0.0.0/0' },
-    azure: { name: 'Microsoft Azure', fix: 'Open the virtual machine › Networking › Network settings › Create port rule › Inbound port rule. Add TCP 443, UDP 3478 and UDP 41642 from Any.' },
-    hetzner: { name: 'Hetzner', fix: 'In the Hetzner Cloud Console open Firewalls › the firewall on this server › Rules › Inbound. Add TCP 443, UDP 3478 and UDP 41642 from Any IPv4 and Any IPv6 (or remove the firewall from this server).' },
-    contabo: { name: 'Contabo', fix: 'Contabo puts no firewall in front of a server unless you added one: in the Customer Control Panel open Firewall, and allow TCP 443, UDP 3478 and UDP 41642 inbound in the rule set of this server (or unassign it).' },
-    ovh: { name: 'OVHcloud', fix: 'In the OVHcloud Control Panel open Network › Public IP addresses › this server’s IP › … › Configure the Edge Network Firewall, and allow TCP 443, UDP 3478 and UDP 41642 (or turn it off). On Public Cloud: the instance’s security group needs the same inbound rules.' },
-    scaleway: { name: 'Scaleway', fix: 'In the Scaleway console open Instances › Security groups › the group of this instance. Add inbound Accept rules for TCP 443, UDP 3478 and UDP 41642 (or set its default inbound policy to Accept).' },
-    ionos: { name: 'IONOS', fix: 'IONOS Cloud: in the Data Center Designer select the server’s network card › Firewall, turn it on with inbound rules for TCP 443, UDP 3478 and UDP 41642 (or turn it off). IONOS VPS: Network › Firewall Policies › the policy of this server, add the same three rules.' },
-    upcloud: { name: 'UpCloud', fix: 'In the UpCloud Hub open the server › Firewall. Add inbound Accept rules for TCP 443, UDP 3478 and UDP 41642 (or turn the firewall off for this server).' },
-    vultr: { name: 'Vultr', fix: 'In the Vultr portal open Network › Firewall › the group linked to this instance. Add IPv4 and IPv6 rules: TCP 443, UDP 3478 and UDP 41642 from anywhere.' },
-    digitalocean: { name: 'DigitalOcean', fix: 'In the DigitalOcean control panel open Networking › Firewalls › the firewall on this Droplet › Inbound Rules. Add HTTPS (TCP 443), Custom UDP 3478 and Custom UDP 41642 from All IPv4 and All IPv6.' },
-    linode: { name: 'Akamai (Linode)', fix: 'In Cloud Manager open Firewalls › the firewall on this Linode › Inbound Rules. Add Accept rules for TCP 443, UDP 3478 and UDP 41642 from all IPv4 and IPv6.' },
+    hostinger: { name: 'Hostinger', fix: 'In hPanel open VPS › your server › Security › Firewall. Add four Accept rules from any source: TCP 443, TCP 8444, UDP 3478 and UDP 41642, then sync the firewall to this server (or turn the firewall off for it).' },
+    aws: { name: 'AWS', fix: 'In the EC2 console open Instances › this instance › Security › its security group › Edit inbound rules. Add HTTPS (TCP 443), Custom TCP 8444, Custom UDP 3478 and Custom UDP 41642, each from 0.0.0.0/0 and ::/0. On Lightsail: the instance › Networking › IPv4 (and IPv6) firewall, add TCP 443, TCP 8444, UDP 3478 and UDP 41642.' },
+    gcp: { name: 'Google Cloud', fix: 'In VPC network › Firewall create a rule: direction Ingress, targets "All instances in the network" (or this VM’s network tag), source 0.0.0.0/0, protocols tcp:443, tcp:8444, udp:3478 and udp:41642. Or: gcloud compute firewall-rules create taskdesk --allow=tcp:443,tcp:8444,udp:3478,udp:41642 --source-ranges=0.0.0.0/0' },
+    azure: { name: 'Microsoft Azure', fix: 'Open the virtual machine › Networking › Network settings › Create port rule › Inbound port rule. Add TCP 443, TCP 8444, UDP 3478 and UDP 41642 from Any.' },
+    hetzner: { name: 'Hetzner', fix: 'In the Hetzner Cloud Console open Firewalls › the firewall on this server › Rules › Inbound. Add TCP 443, TCP 8444, UDP 3478 and UDP 41642 from Any IPv4 and Any IPv6 (or remove the firewall from this server).' },
+    contabo: { name: 'Contabo', fix: 'Contabo puts no firewall in front of a server unless you added one: in the Customer Control Panel open Firewall, and allow TCP 443, TCP 8444, UDP 3478 and UDP 41642 inbound in the rule set of this server (or unassign it).' },
+    ovh: { name: 'OVHcloud', fix: 'In the OVHcloud Control Panel open Network › Public IP addresses › this server’s IP › … › Configure the Edge Network Firewall, and allow TCP 443, TCP 8444, UDP 3478 and UDP 41642 (or turn it off). On Public Cloud: the instance’s security group needs the same inbound rules.' },
+    scaleway: { name: 'Scaleway', fix: 'In the Scaleway console open Instances › Security groups › the group of this instance. Add inbound Accept rules for TCP 443, TCP 8444, UDP 3478 and UDP 41642 (or set its default inbound policy to Accept).' },
+    ionos: { name: 'IONOS', fix: 'IONOS Cloud: in the Data Center Designer select the server’s network card › Firewall, turn it on with inbound rules for TCP 443, TCP 8444, UDP 3478 and UDP 41642 (or turn it off). IONOS VPS: Network › Firewall Policies › the policy of this server, add the same four rules.' },
+    upcloud: { name: 'UpCloud', fix: 'In the UpCloud Hub open the server › Firewall. Add inbound Accept rules for TCP 443, TCP 8444, UDP 3478 and UDP 41642 (or turn the firewall off for this server).' },
+    vultr: { name: 'Vultr', fix: 'In the Vultr portal open Network › Firewall › the group linked to this instance. Add IPv4 and IPv6 rules: TCP 443, TCP 8444, UDP 3478 and UDP 41642 from anywhere.' },
+    digitalocean: { name: 'DigitalOcean', fix: 'In the DigitalOcean control panel open Networking › Firewalls › the firewall on this Droplet › Inbound Rules. Add HTTPS (TCP 443), Custom TCP 8444, Custom UDP 3478 and Custom UDP 41642 from All IPv4 and All IPv6.' },
+    linode: { name: 'Akamai (Linode)', fix: 'In Cloud Manager open Firewalls › the firewall on this Linode › Inbound Rules. Add Accept rules for TCP 443, TCP 8444, UDP 3478 and UDP 41642 from all IPv4 and IPv6.' },
     other: { name: 'your provider', fix: `Your provider’s firewall in front of the machine (often called a security group or cloud firewall) must let in ${PORTS} from anywhere. The firewall on the server itself is already open.` },
   };
   const providerOf = (id) => PROVIDERS[id] || PROVIDERS.other;

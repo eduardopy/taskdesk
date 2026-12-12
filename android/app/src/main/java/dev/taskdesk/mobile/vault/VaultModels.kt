@@ -39,7 +39,7 @@ data class VaultProvider(
 )
 
 @Serializable
-data class VaultAccount(val id: String, val provider: String, val email: String, val connector: String? = null, val write: Boolean? = null) {
+data class VaultAccount(val id: String, val provider: String, val email: String, val connector: String? = null, val write: Boolean? = null, val off: Boolean? = null) {
     /** Where its refresh token is kept on this phone (the same key as the iPhone's Keychain item). */
     val secretName: String get() = "$provider:$email"
 }

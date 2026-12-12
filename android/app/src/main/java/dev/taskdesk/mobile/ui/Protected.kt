@@ -191,7 +191,7 @@ fun ProtectedScreen(vm: VaultModel, onBack: () -> Unit) {
         smsSection(vm, pg.sms, busy)
         pg.logins?.let { l -> loginsSection(vm, l, busy, now) }
         passwordsSection(passwords) { vault = it }
-        item { Head(tr("Protected accounts")) }
+        item { Head(tr("Connectors that ask you")) }
         if (pg.accounts.isEmpty()) item { Text(tr("None yet"), color = p.inkFaint, modifier = Modifier.padding(horizontal = 16.dp)) }
         pg.accounts.forEach { a ->
             item(key = "acc-" + a.id) {
@@ -202,6 +202,7 @@ fun ProtectedScreen(vm: VaultModel, onBack: () -> Unit) {
                         Text(when {
                             a.connector == null -> tr("{email} · from before connectors: add it again", "email" to a.email)
                             !vm.hasSignIn(a) -> tr("{email} · sign-in not on this phone: add it again", "email" to a.email)
+                            a.off == true -> "${a.email} · ${tr("Never for agents")}"
                             else -> "${a.email} · ${if (a.write == true) tr("read and write") else tr("read only")}"
                         }, style = MaterialTheme.typography.bodySmall, color = p.inkFaint)
                     }
@@ -217,8 +218,8 @@ fun ProtectedScreen(vm: VaultModel, onBack: () -> Unit) {
             }
         }
         item {
-            Foot(if (pg.providers.isEmpty()) tr("Taskdesk on the server has no sign-in set up for protected accounts yet.")
-            else tr("Each one is a connector like the others, with all its tools. The sign-in stays on this phone, behind your fingerprint or face; every task needs your approval here first."))
+            Foot(if (pg.providers.isEmpty()) tr("Taskdesk on the server has no sign-in set up for Google or Microsoft connectors that ask you yet. An admin can add a Google client in Taskdesk › Connectors.")
+            else tr("Google and Microsoft connectors at the level “Asks you”: all their tools, but the sign-in stays on this phone, behind your fingerprint or face; every task needs your approval here first."))
         }
         val past = pg.grants.filter { it.state != "pending" && it.state != "active" }.take(10)
         if (past.isNotEmpty()) {

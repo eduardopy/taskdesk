@@ -16,7 +16,7 @@ import { isServer } from '../mode.ts';
 import { isMultiplayer } from '../people.ts';
 import { actingPerson } from '../authz.ts';
 import { broadcast } from '../store.ts';
-import { computerPlatform, resolveMac, runOnMac, spawnOnMac } from '../macchannel.ts';
+import { computerPlatform, resolveMac, runOnMac, spawnOnMac, type MacPurpose } from '../macchannel.ts';
 import { claudeBin } from '../runner.ts';
 import { modelsReady } from '../modelready.ts';
 import { githubLoginSettled } from '../github.ts';
@@ -54,9 +54,9 @@ function computerOf(person: string | null, mac?: unknown): Computer | null {
 }
 
 /** A POSIX script on a Mac or Linux computer: `/bin/sh -s` with the script on stdin, so any login shell starts it. */
-function shOnComputer(person: string | null, mac: string, script: string, label: string, timeoutMs: number, maxBytes = 64 << 20): Promise<{ code: number | null; out: string; err: string }> {
+function shOnComputer(person: string | null, mac: string, script: string, label: string, timeoutMs: number, maxBytes = 64 << 20, purpose: MacPurpose = 'import-copy'): Promise<{ code: number | null; out: string; err: string }> {
   return new Promise((resolve) => {
-    const p = spawnOnMac(person, { argv: [], script: '/bin/sh -s', cwd: '~', taskId: TASK, label, mac });
+    const p = spawnOnMac(person, { argv: [], script: '/bin/sh -s', cwd: '~', taskId: TASK, label, mac, purpose });
     const out: Buffer[] = [];
     let size = 0;
     let err = '';
@@ -98,11 +98,11 @@ async function scan(ctx: Ctx, person: string | null, mac?: unknown, passwords = 
   const lookPw = looksForPasswords(computer.platform, passwords || (before?.computer.id === computer.id && before.raw.pwLooked));
   let out: string;
   if (computer.platform === 'windows') {
-    const r = await runOnMac(person, TASK, { command: SCAN_PS, timeoutMs: 120_000, mac: computer.id }, BY);
+    const r = await runOnMac(person, TASK, { command: SCAN_PS, timeoutMs: 120_000, mac: computer.id, purpose: 'import-scan' }, BY);
     if (r.exitCode === null && !r.output) throw new Error(`Could not read ${computer.name}: ${reason(r)}`);
     out = r.output;
   } else {
-    const r = await shOnComputer(person, computer.id, scanSh(lookPw), lookPw ? 'Import from your computer: what is there, and a password export in Downloads, Desktop, Documents (names only)' : 'Import from your computer: what is there (names only)', 180_000, 4 << 20);
+    const r = await shOnComputer(person, computer.id, scanSh(lookPw), lookPw ? 'Import from your computer: what is there, and a password export in Downloads, Desktop, Documents (names only)' : 'Import from your computer: what is there (names only)', 180_000, 4 << 20, 'import-scan');
     if (r.code !== 0) throw new Error(`Could not read ${computer.name}: ${reason(r)}`);
     out = r.out;
   }
@@ -132,7 +132,7 @@ async function run(ctx: Ctx, person: string | null, body: Record<string, unknown
   let claudeMd: string | null = null;
   if (s.computer.platform === 'windows') {
     if (parts.includes('claudeMd')) {
-      const r = await runOnMac(person, TASK, { command: '', action: { name: 'file.read', args: { path: '~/.claude/CLAUDE.md' } }, mac: s.computer.id }, BY);
+      const r = await runOnMac(person, TASK, { command: '', action: { name: 'file.read', args: { path: '~/.claude/CLAUDE.md' } }, mac: s.computer.id, purpose: 'import-copy' }, BY);
       if (r.exitCode === 0) claudeMd = r.output;
       else missing.claudeMd = `Could not read it: ${reason(r)}`;
     }

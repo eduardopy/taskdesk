@@ -16,6 +16,7 @@ import path from 'node:path';
 import { DATA_DIR, broadcast } from './store.ts';
 import { isMultiplayer, listPeople } from './people.ts';
 import { publicHosts } from './mode.ts';
+import { accountsOf, type Account } from './vault.ts';
 
 export type ConnectorRow = {
   name: string;
@@ -38,10 +39,29 @@ export type ConnectorRow = {
   keys?: string[];
   /** The account it signs in to. */
   email?: string;
+  /** Its sign-in lives on the person's phone: the provider (google, microsoft). */
+  provider?: string;
   /** A Google account signed in for at most this many days (then expiresAt is when it ends or ended). */
   maxAgeDays?: number;
+  /** Its level, as for passwords and secrets: Fills at once, Asks you, Never for agents (levelOf). */
+  level: ConnectorLevel;
+  /** The levels it can be set to today (levelOf). */
+  levels: ConnectorLevel[];
 };
 export type ConnectorGroup = 'login' | 'key' | 'account' | 'protected' | 'server';
+export type ConnectorLevel = 'free' | 'approval' | 'never';
+
+/**
+ * A connector's level and the levels it can have today (docs/connectors.md "Levels"). "Asks you" is enforced where the
+ * sign-in lives on the person's phone (the code name `protected`: each task asks there, vaultmcp.ts); such a connector
+ * cannot fill at once, since nothing on the server can sign it in. Every other connector fills at once or is off for
+ * agents ("Never for agents", the kit's `level: never`); "Asks you" for them needs an approval step of their own (later).
+ */
+export function levelOf(c: { protected?: string; level?: string }): { level: ConnectorLevel; levels: ConnectorLevel[] } {
+  const off = c.level === 'never';
+  if (c.protected) return { level: off ? 'never' : 'approval', levels: ['approval', 'never'] };
+  return { level: off ? 'never' : 'free', levels: ['free', 'never'] };
+}
 export type SecretRow = SecretItem;
 export type Broken = { kind: 'connector' | 'secret'; id: string; name: string; reason: string };
 export type Logins = { connectors: ConnectorRow[]; secrets: SecretRow[]; broken: Broken[]; at: string };
@@ -77,15 +97,19 @@ export function summarize(status: GatewayStatus, secrets: SecretItem[], now = ne
         group: groupOf(c),
         ...(c.keys?.length ? { keys: c.keys.map((k) => `${KIT_SERVICE}/${k}`) } : {}),
         ...(c.email ? { email: c.email } : {}),
+        ...(c.protected && c.protected !== 'yes' ? { provider: c.protected } : {}),
+        ...levelOf(c),
       };
     })
     .sort((a, b) => Number(a.state === 'ok') - Number(b.state === 'ok') || a.name.localeCompare(b.name));
   // A key connector whose key is not stored at all cannot start: that is broken too (Replace stores it).
   const stored = new Set(secrets.map((s) => `${s.service}/${s.name}`));
-  const missing = connectors.filter((c) => c.group === 'key' && c.keys?.some((k) => !stored.has(k)));
+  // A connector off for agents (Never for agents) needs nobody: no notice, no push for it.
+  const used = connectors.filter((c) => c.level !== 'never');
+  const missing = used.filter((c) => c.group === 'key' && c.keys?.some((k) => !stored.has(k)));
   const broken: Broken[] = [
     ...missing.map((c) => ({ kind: 'connector' as const, id: `connector:${c.name}`, name: c.name, reason: `Key missing: ${c.keys!.filter((k) => !stored.has(k)).map((k) => k.replace(/^taskdesk\//, '')).join(', ')}` })),
-    ...connectors.filter((c) => c.state !== 'ok').map((c) => ({ kind: 'connector' as const, id: `connector:${c.name}`, name: c.name, reason: reasonOf(c, now.getTime()) })),
+    ...used.filter((c) => c.state !== 'ok').map((c) => ({ kind: 'connector' as const, id: `connector:${c.name}`, name: c.name, reason: reasonOf(c, now.getTime()) })),
     ...secrets.filter((s) => s.check?.ok === false).map((s) => ({ kind: 'secret' as const, id: `secret:${s.service}/${s.name}`, name: secretLabel(s), reason: s.check?.detail || 'The last check failed' })),
   ];
   return { connectors, secrets, broken, at: now.toISOString() };
@@ -115,8 +139,10 @@ export function noticeText(list: Broken[]): string {
   return list.length === 1 ? first : `${first} (and ${list.length - 1} more)`;
 }
 
-/** The WhatsApp line: what broke and where to fix it (the app's public address when the server has one). */
+/** The WhatsApp line: what broke and where to fix it (the app's public address when the server has one). A tailnet or
+ *  Taskdesk network name is no address for a messenger: a phone with only the Taskdesk network cannot open it. */
 export function chatText(list: Broken[], host?: string): string {
+  if (host && /(^|\.)(ts\.net|internal|invalid|localhost)$/i.test(host)) host = undefined;
   const where = host ? `https://${host}/` : 'Connectors';
   return `🔑 ${noticeText(list)}. Sign in again in Taskdesk › Connectors${host ? `: ${where}` : '.'}`;
 }
@@ -147,8 +173,21 @@ export const lastLogins = (person: string) => last.get(person);
 type Reader = (p: KitPerson) => Promise<Logins>;
 const readKit: Reader = async (p) => {
   const [status, secrets] = await Promise.all([gatewayStatus(p), secretItems(p).catch(() => [] as SecretItem[])]);
-  return summarize(status, secrets);
+  return summarize(withVaultLevels(status, accountsOf(p.id)), secrets);
 };
+
+/** A connector whose sign-in is on the phone keeps its level with its account (vault.ts `off`), not in the kit. */
+export function withVaultLevels(status: GatewayStatus, accounts: Pick<Account, 'connector' | 'off'>[]): GatewayStatus {
+  const off = new Set(accounts.filter((a) => a.off && a.connector).map((a) => a.connector));
+  return {
+    ...status,
+    connectors: status.connectors.map((c) => {
+      if (!c.protected) return c;
+      const { level: _kit, ...rest } = c;
+      return off.has(c.name) ? { ...rest, level: 'never' as const } : rest;
+    }),
+  };
+}
 let reader: Reader = readKit;
 type Notifier = (person: string, title: string, body: string) => Promise<unknown>;
 let pushNotify: Notifier | null = null;

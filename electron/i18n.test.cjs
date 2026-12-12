@@ -105,6 +105,10 @@ test('the start page, the network check and the dialogs come out in German', () 
     const { en, de } = both(() => computerAgent.confirmText({ task: { id: 't1' }, command, kind }));
     translated(en, de, command);
   }
+  for (const purpose of Object.keys(computerAgent.PURPOSES)) {
+    const { en, de } = both(() => computerAgent.confirmText({ task: { id: 't1' }, command: 'a\nb', kind: 'run', purpose }));
+    translated({ message: en.message, detail: en.detail }, { message: de.message, detail: de.detail }, purpose);
+  }
 });
 
 test('the pages: English as before, German in German', () => {

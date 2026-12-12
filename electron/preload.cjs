@@ -30,6 +30,10 @@ const ONLY_ON = {
   appleSpeech: ['darwin'],
   setAppleSpeech: ['darwin'],
   appleSpeechTest: ['darwin'],
+  appleSpeechLiveStart: ['darwin'],
+  appleSpeechLiveChunk: ['darwin'],
+  appleSpeechLiveStop: ['darwin'],
+  onAppleSpeechLive: ['darwin'],
 };
 
 const calls = {
@@ -42,6 +46,15 @@ const calls = {
   setAppleSpeech: (on) => ipcRenderer.invoke('speech:apple-set', on === true),
   // Settings › Voice › Test: a recording (WAV bytes) through Apple Speech and the clean-up, as dictation does it.
   appleSpeechTest: (wav) => ipcRenderer.invoke('speech:apple-test', wav instanceof ArrayBuffer ? wav : new ArrayBuffer(0)),
+  // Live on-device Apple Speech preview while recording in a composer box.
+  appleSpeechLiveStart: () => ipcRenderer.invoke('speech:apple-live-start'),
+  appleSpeechLiveChunk: (id, pcm) => ipcRenderer.send('speech:apple-live-chunk', id, pcm),
+  appleSpeechLiveStop: (id) => ipcRenderer.invoke('speech:apple-live-stop', id),
+  onAppleSpeechLive: (cb) => {
+    const on = (_e, d) => cb(d);
+    ipcRenderer.on('speech:apple-live-text', on);
+    return () => ipcRenderer.removeListener('speech:apple-live-text', on);
+  },
   // Settings › Voice › Microphone: the order this computer's dictation uses (labels).
   setMics: (order) => ipcRenderer.invoke('speech:mics', Array.isArray(order) ? order.map(String) : []),
   // The first-start permissions screen: Taskdesk's own macOS permissions, and ask for one (prompt or System Settings pane).
@@ -88,13 +101,15 @@ const calls = {
   serverSetupJoin: () => ipcRenderer.invoke('setup:join'),
   serverSetupForget: () => ipcRenderer.invoke('setup:forget'),
   // Create my server (createpage.cjs) with an optional preset {provider, size}: the setup agent's call opens it here.
-  openCreateServer: (preset) => ipcRenderer.invoke('create:open', preset && typeof preset === 'object' ? { provider: String(preset.provider || ''), size: String(preset.size || '') } : {}),
+  openCreateServer: (preset) => ipcRenderer.invoke('create:open', preset && typeof preset === 'object' ? { provider: String(preset.provider || ''), size: String(preset.size || ''), tour: preset.tour === true } : {}),
   // A task newly needs the person: the window comes to the front (main.cjs 'window:front'); true when it did.
   bringToFront: () => ipcRenderer.invoke('window:front'),
   // A picture of this window for a bug report (main.cjs 'window:capture'): a JPEG data URL, or null.
   capture: () => ipcRenderer.invoke('window:capture'),
   // The server does not answer: check this computer's network (network, DNS, internet, ping, server; netcheck.cjs).
   netCheck: () => ipcRenderer.invoke('net:check'),
+  // SSH over the Taskdesk network: { addr, host, command } of the local loopback forward to the server's port 22, or null.
+  meshSsh: () => ipcRenderer.invoke('mesh:ssh'),
   // Approval cards: open the passkey page of another site in a small window, and close it after the approval.
   openApproval: (url) => ipcRenderer.invoke('approval:open', String(url)),
   closeApproval: (url) => ipcRenderer.invoke('approval:close', String(url)),

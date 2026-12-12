@@ -7,6 +7,9 @@
 // an agent sets up the rest with the person, its checklist on the right (SetupRail).
 // From ⌘K › Welcome tour: optional computer permissions, then the three cards and tips. (No shortcut practice.)
 import { Button } from "./ui/parts.tsx";
+import { Kbd, Shimmer } from './ui.tsx';
+import { Input } from "./components/ui/input.tsx";
+import { Label } from "./components/ui/label.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type InstallItem, type InstallStatus, type OnboardingState, type SetupInfo } from './api.ts';
 import { I } from './icons.tsx';
@@ -17,9 +20,11 @@ import { AllowMac, canAllowMac } from './AllowMac.tsx';
 import { accessShown } from './tourcua.ts';
 import { forgetScreen, keepScreen, resumeScreen } from './tourresume.ts';
 import { ImportComputer, type ImportControls } from './ImportComputer.tsx';
+import { ImportSessions } from './ImportSessions.tsx';
 import { tourButton } from './importcomputer.ts';
 import { isTyping } from './typing.ts';
 import { Mascot } from './Mascot.tsx';
+import { TourLogo } from './Logo.tsx';
 import { WhereFlow, setupApp } from './TourWhere.tsx';
 import { TourChoice } from './TourChoice.tsx';
 import { ConnectGithub } from './TourGithub.tsx';
@@ -28,18 +33,23 @@ import { t, useT, useTN } from './i18n.ts';
 
 const inElectron = navigator.userAgent.includes('Electron');
 
-type Screen = 'where' | 'hello' | 'install' | 'model' | 'github' | 'import' | 'computer' | 'access' | 'intro' | 'ready';
+type Screen = 'where' | 'hello' | 'install' | 'model' | 'sessions' | 'github' | 'import' | 'computer' | 'access' | 'intro' | 'ready';
 // The first start on a computer is the AI setup only (server/onboarding.ts TOUR_STEPS): install what Taskdesk needs,
 // the model, and computer use where the Mac app can show its permissions (Mac, Electron): first the question whether
 // agents may use apps on this computer ('computer', yes recommended); only a yes shows the permissions ('access').
 const MAC: Screen[] = canAllowMac() ? ['computer', 'access'] : [];
+/** On a server the desktop app on Windows or Linux asks the same question, without a permissions screen (none there):
+ *  a yes turns computer use on, and the Windows app then installs Cua Driver (electron/main.cjs startComputer). */
+const SERVER_COMPUTER: Screen[] = MAC.length ? MAC : inElectron ? ['computer'] : [];
 /** The tour's install step: Cua Driver comes only with the yes to computer use, never before it. */
 const TOUR_INSTALL: InstallItem['id'][] = ['claude', 'gh', 'clt'];
-const FIRST_RUN: Screen[] = ['hello', 'install', 'model', ...MAC];
-/** On a server (server/onboarding.ts SERVER_STEPS): no install step (its admin installs what it needs); the model,
- *  GitHub, what the person's computer has to bring along (connectors, keys, memory, rules; this app's own screen),
- *  computer use on the person's Mac, and the three short cards. */
-const SERVER_RUN: Screen[] = ['hello', 'model', 'github', 'import', ...MAC, 'intro'];
+// One order for every first start (server/onboarding.ts TOUR_STEPS and SERVER_STEPS): name and use, install (only on
+// this computer), the model, GitHub, sessions, the computer's setup (only on a server: here it is already on this
+// computer), computer use, the three short cards. 'sessions' and 'import' are this app's own screens, not server steps.
+const FIRST_RUN: Screen[] = ['hello', 'install', 'model', 'github', 'sessions', ...MAC, 'intro'];
+/** On a server (SERVER_STEPS): no install step (its admin installs what it needs); the rest in the same order, with what
+ *  the person's computer has to bring along (connectors, keys, memory, rules) after the sessions. */
+const SERVER_RUN: Screen[] = ['hello', 'model', 'github', 'sessions', 'import', ...SERVER_COMPUTER, 'intro'];
 /** Every screen a first start may show, to resume on after a restart (whether it is a server is known only later). */
 const ANY_FIRST: Screen[] = [...FIRST_RUN, ...SERVER_RUN.filter((x) => !FIRST_RUN.includes(x))];
 /** The answers of the "Let agents use apps on this computer?" screen: yes first, recommended and preselected. */
@@ -115,6 +125,9 @@ export function Onboarding({
   const bindImportKeys = useCallback((fn: ((e: KeyboardEvent) => boolean) | null) => void (importKeys.current = fn), []);
   // The import screen's one primary button: "Import and continue" while parts are ticked, else "Continue".
   const [importCtl, setImportCtl] = useState<ImportControls | null>(null);
+  // The sessions screen's own keys (A, P, N, the list's keys, ↵): every key passes the tour first.
+  const sessionKeys = useRef<((e: KeyboardEvent) => boolean) | null>(null);
+  const bindSessionKeys = useCallback((fn: ((e: KeyboardEvent) => boolean) | null) => void (sessionKeys.current = fn), []);
   // The 'where' screen's warning "Only on this computer?" (its small link, and the tour's Skip there).
   const [warn, setWarn] = useState(false);
   // The GitHub screen: the login once signed in; true while its sign-in terminal has the keys.
@@ -144,8 +157,8 @@ export function Onboarding({
   }, [screen]);
   /** Records the person's done or skip on the server (the step's effect runs there too; it is the same as the app's). */
   const record = useCallback((step: Screen, action: 'done' | 'skip', value?: unknown) => {
-    // 'import' is this app's own screen, not a step of the server's tour.
-    if (!firstRun || remote.current === false || step === 'ready' || step === 'import' || step === 'where') return;
+    // 'import' and 'sessions' are this app's own screens, not steps of the server's tour.
+    if (!firstRun || remote.current === false || step === 'ready' || step === 'import' || step === 'sessions' || step === 'where') return;
     void api
       .onboardingStep(step, action, value)
       .then((st) => {
@@ -170,22 +183,33 @@ export function Onboarding({
   // Server-wide setup (/etc/taskdesk/env) is the admin's; an older server without caps: as before.
   const admin = setup?.caps?.admin !== false;
 
-  const load = useCallback(() => {
+  const setupSeq = useRef(0);
+  const setupInFlight = useRef(false);
+  const load = useCallback((force = true) => {
+    if (!force && setupInFlight.current) return;
+    const seq = ++setupSeq.current;
+    setupInFlight.current = true;
     api
       .setup()
-      .then((s) => setSetup(s))
-      .catch(() => {});
+      .then((s) => {
+        if (seq === setupSeq.current) setSetup(s);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (seq === setupSeq.current) setupInFlight.current = false;
+      });
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => load(true), [load]);
   // On the agent connection: check again every few seconds, so the tour goes on once a model is connected.
   useEffect(() => {
     if (screen !== 'model') return;
-    load();
-    const t = setInterval(load, 3000);
-    window.addEventListener('focus', load);
+    load(true);
+    const t = setInterval(() => load(false), 3000);
+    const onFocus = () => load(true);
+    window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(t);
-      window.removeEventListener('focus', load);
+      window.removeEventListener('focus', onFocus);
     };
   }, [screen, load]);
   const ready = modelReady(setup);
@@ -250,13 +274,15 @@ export function Onboarding({
       setCu(on);
       // "Not now" is this screen's skip: the server turns computer use off and declines its checklist item, the same as here.
       record('computer', on ? 'done' : 'skip', on ? 'on' : undefined);
-      void api.saveSettings({ features: { computerUse: on } }).catch(() => {});
-      // The setup checklist follows: a no declines its computer-use item, so its agent does not ask again.
-      void api.setupItem('cua', on ? 'unskip' : 'decline').catch(() => {});
-      // Yes: Cua Driver installs now, so it is there by the permissions screen (which has Install too, if this run waits).
-      if (on && onMac && cuaHere !== 'none') void api.install(['cua']).catch(() => {});
       const i = SCREENS.indexOf(screen);
       const leaveOut = SCREENS[i + 1] === 'access' && !accessShown(on, cuaHere);
+      // A yes with the permissions screen next only answers the question: nothing is installed or turned on yet. That
+      // screen's Install, Allow or Next turns computer use on (the server's 'access' step); its Skip leaves it off and the
+      // checklist item Later, so no Cua Driver, no daemon and no macOS prompt (#1373). A no, or a yes without that screen
+      // (the desktop app on a server), is saved at once.
+      if (!on || SCREENS[i + 1] !== 'access' || leaveOut) void api.saveSettings({ features: { computerUse: on } }).catch(() => {});
+      // The setup checklist follows: a no declines its computer-use item, so its agent does not ask again.
+      void api.setupItem('cua', on ? 'unskip' : 'decline').catch(() => {});
       // A yes without Cua Driver here (the desktop app on a server): the permissions step is skipped, not left open.
       if (on && leaveOut) record('access', 'skip');
       const to = leaveOut ? i + 2 : i + 1;
@@ -335,9 +361,10 @@ export function Onboarding({
       return SCREENS[Math.max(0, to)];
     });
   }, [SCREENS, cu, cuaHere]);
-  const importBtn = tourButton({ ticked: importCtl?.ticked ?? 0, busy: importCtl?.busy ?? false, results: importCtl?.results ?? null });
+  const importBtn = tourButton({ ticked: importCtl?.ticked ?? 0, busy: importCtl?.busy ?? false, reading: importCtl?.reading, unread: importCtl?.unread, results: importCtl?.results ?? null });
   const importPrimary = useCallback(() => {
     if (importBtn.action === 'import') importCtl?.run();
+    else if (importBtn.action === 'scan') importCtl?.scan();
     else if (importBtn.action === 'next') next();
   }, [importBtn.action, importCtl, next]);
 
@@ -346,6 +373,10 @@ export function Onboarding({
     const onKey = (e: KeyboardEvent) => {
       if (screen === 'model' && connecting && !ready) return;
       e.stopPropagation();
+      if (screen === 'sessions' && sessionKeys.current?.(e)) {
+        e.preventDefault();
+        return;
+      }
       if (screen === 'import' && importKeys.current?.(e)) {
         e.preventDefault();
         return;
@@ -440,7 +471,7 @@ export function Onboarding({
       <div className="drag-strip" />
       <div className="tour-top">
         <span className="tour-brand">
-          <svg className="tour-logo" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="14" fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" strokeDasharray="60.9 27.0" transform="rotate(-112 24 24)" /><circle cx="11.1" cy="18.5" r="4.5" fill="var(--live)" /></svg> Taskdesk
+          <TourLogo /> Taskdesk
         </span>
         <span className="tour-dots" aria-label={tr('Step {n} of {total}', { n: SCREENS.indexOf(screen) + 1, total: SCREENS.length })}>
           {SCREENS.map((s) => (
@@ -448,9 +479,9 @@ export function Onboarding({
           ))}
         </span>
         {/* On the 'where' screen skipping means this computer: the same warning as its small link. */}
-        <button type="button" className="tour-skip" onClick={screen === 'where' ? () => setWarn(true) : end} title={tr('Skip the tour (esc)')}>
-          {tr('Skip tour')} <kbd>esc</kbd>
-        </button>
+        <Button variant="ghost" size="sm" kbd="esc" className="tour-skip" onClick={screen === 'where' ? () => setWarn(true) : end} tip={tr('Skip the tour (esc)')}>
+          {tr('Skip tour')}
+        </Button>
       </div>
 
       <div className="tour-body" key={screen}>
@@ -461,14 +492,14 @@ export function Onboarding({
             <Mascot say={mascotLine} />
             <p className="tour-eyebrow">{tr('About you')}</p>
             <h1>{tr('Hi! What should your agents call you?')}</h1>
-            <label className="tour-field">
-              <span>{tr('Your first name')}</span>
-              <input autoFocus value={who ?? nameGuess(setup?.name)} onChange={(e) => setWho(e.target.value)} placeholder={tr('First name')} aria-label={tr('Your first name')} autoComplete="given-name" spellCheck={false} maxLength={40} />
-            </label>
+            <div className="tour-field">
+              <Label htmlFor="tour-name">{tr('Your first name')}</Label>
+              <Input id="tour-name" autoFocus value={who ?? nameGuess(setup?.name)} onChange={(e) => setWho(e.target.value)} placeholder={tr('First name')} autoComplete="given-name" spellCheck={false} maxLength={40} />
+            </div>
             <p className="tour-lede">{tr('And what will you use Taskdesk for? Pick one or both; the setup then suggests what fits.')}</p>
             <div className="tour-uses" role="group" aria-label={tr('What will you use Taskdesk for?')}>
               {USES.map((u) => (
-                <TourChoice key={u.id} on={uses[u.id]} k={u.key} title={tr(u.title)} onPick={() => setUses((v) => ({ ...v, [u.id]: !v[u.id] }))}>
+                <TourChoice key={u.id} multi on={uses[u.id]} k={u.key} title={tr(u.title)} onPick={() => setUses((v) => ({ ...v, [u.id]: !v[u.id] }))}>
                   {tr(u.about)}
                 </TourChoice>
               ))}
@@ -532,7 +563,7 @@ export function Onboarding({
               {tr('macOS asks for two permissions for Cua Driver, the helper agents use for apps. Press Allow: a window walks you through both, and the tick turns on by itself.')}
             </p>
             <AllowMac only="computer" />
-            <Footer onNext={next} onBack={back} onSkip={skip} skipTip={tr('Skip: allow it later in System Settings (S)')} />
+            <Footer onNext={next} onBack={back} onSkip={skip} skipTip={tr('Skip: not now. Turn it on later in Settings › Features (S)')} />
           </section>
         )}
 
@@ -547,7 +578,7 @@ export function Onboarding({
                 : tr('Each task is an agent session. Pick the account it thinks with and connect it right here. The agent then sets up the rest with you.')}
             </p>
             {!setup ? (
-              <p className="muted">{tr('Checking…')}</p>
+              <Shimmer>{tr('Checking…')}</Shimmer>
             ) : (
               ready && (
                 <ul className="tour-checks">
@@ -574,6 +605,16 @@ export function Onboarding({
           </section>
         )}
 
+        {screen === 'sessions' && (
+          <section className="tour-card">
+            <Mascot say={mascotLine} />
+            <p className="tour-eyebrow">{tr('Optional · Your sessions')}</p>
+            <h1>{tr('Bring your sessions along.')}</h1>
+            <p className="tour-lede">{tr('Already working with Claude Code, Codex or Antigravity? Go on with those sessions here: each becomes a task with its conversation. Nothing changes in the original apps.')}</p>
+            <ImportSessions tour bindKeys={bindSessionKeys} onDone={next} onSkip={next} onBack={back} />
+          </section>
+        )}
+
         {screen === 'import' && (
           <section className="tour-card">
             <Mascot say={mascotLine} />
@@ -586,8 +627,12 @@ export function Onboarding({
             <div className="tour-foot">
               <Button variant="ghost" onClick={back} kbd="←">
                 {tr('Back')}</Button>
+              {importBtn.action === 'scan' && (
+                <Button variant="ghost" onClick={next}>
+                  {tr('Not now')}</Button>
+              )}
               <Button variant="primary" disabled={importBtn.action === 'wait'} onClick={importPrimary}>
-                {importBtn.label} {importBtn.keys && <kbd>{importBtn.keys}</kbd>}
+                {importBtn.label} {importBtn.keys && <Kbd>{importBtn.keys}</Kbd>}
               </Button>
             </div>
           </section>
@@ -630,19 +675,19 @@ export function Onboarding({
               </li>
               {server ? (
                 <li>
-                  {tn("{b1} on the server and show you screenshots and videos. {b2} shows your AI account and your connectors; {key} shows each account's usage.", { b1: <b>{tr('Agents test in headless browsers')}</b>, b2: <b>{tr('Bottom left')}</b>, key: <kbd>⇧A</kbd> })}
+                  {tn("{b1} on the server and show you screenshots and videos. {b2} shows your AI account and your connectors; {key} shows each account's usage.", { b1: <b>{tr('Agents test in headless browsers')}</b>, b2: <b>{tr('Bottom left')}</b>, key: <Kbd>⇧A</Kbd> })}
                 </li>
               ) : (
                 <>
                   <li>
                     {inElectron && setup?.chrome !== false
-                      ? tn('{b} shows your AI account, the Chrome profile and your connectors. {key} shows the usage that is left.', { b: <b>{tr('Bottom left')}</b>, key: <kbd>⇧A</kbd> })
-                      : tn('{b} shows your AI account and your connectors. {key} shows the usage that is left.', { b: <b>{tr('Bottom left')}</b>, key: <kbd>⇧A</kbd> })}
+                      ? tn('{b} shows your AI account, the Chrome profile and your connectors. {key} shows the usage that is left.', { b: <b>{tr('Bottom left')}</b>, key: <Kbd>⇧A</Kbd> })
+                      : tn('{b} shows your AI account and your connectors. {key} shows the usage that is left.', { b: <b>{tr('Bottom left')}</b>, key: <Kbd>⇧A</Kbd> })}
                   </li>
                 </>
               )}
               <li>
-                <b>{tr('Forgot a key?')}</b> {tn('{help} lists all of them, {palette} finds every command, also this tour again.', { help: <kbd>?</kbd>, palette: <kbd>⌘K</kbd> })}
+                <b>{tr('Forgot a key?')}</b> {tn('{help} lists all of them, {palette} finds every command, also this tour again.', { help: <Kbd>?</Kbd>, palette: <Kbd>⌘K</Kbd> })}
               </li>
             </ul>
             <div className="tour-cta">
@@ -675,6 +720,8 @@ function sayFor(screen: Screen, s: { installReady: boolean; ready: boolean; firs
       return s.installReady ? t('All here. On we go!') : t('I fetch the tools for you. Sit back, it takes a minute.');
     case 'model':
       return s.ready ? t('Your agents can think now. Nice!') : t('Now the brain your agents think with.');
+    case 'sessions':
+      return t('Already working somewhere else? Take it along.');
     case 'import':
       return t('Bring your setup along, so agents feel at home here.');
     case 'computer':

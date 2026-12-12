@@ -57,4 +57,19 @@ final class ServerInfoTests: XCTestCase {
         for c in all.appVersion { XCTAssertEqual(ServerInfo.appVersion(c.in.version, build: c.in.build), c.out, c.name) }
         for c in all.serverVersion { XCTAssertEqual(ServerInfo.serverVersion(c.in.version, commit: c.in.commit), c.out, c.name) }
     }
+
+    func testChannelSwitchingRules() {
+        XCTAssertEqual(ServerInfo.channelId(nil), "stable")
+        XCTAssertEqual(ServerInfo.channelId("stable"), "stable")
+        XCTAssertEqual(ServerInfo.channelId("beta"), "beta")
+        XCTAssertEqual(ServerInfo.channelId("edge"), "edge")
+        XCTAssertEqual(ServerInfo.channelId("trunk"), "edge")
+        XCTAssertEqual(ServerInfo.channelName("trunk"), "Edge")
+
+        XCTAssertTrue(ServerInfo.canSwitchChannel(ServerUpdate(installed: true, admin: true)))
+        XCTAssertFalse(ServerInfo.canSwitchChannel(ServerUpdate(installed: false, admin: true)))
+        XCTAssertFalse(ServerInfo.canSwitchChannel(ServerUpdate(installed: true, admin: false)))
+        XCTAssertFalse(ServerInfo.canSwitchChannel(ServerUpdate(installed: true, admin: nil)))
+        XCTAssertFalse(ServerInfo.canSwitchChannel(nil))
+    }
 }

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createECDH, generateKeyPairSync, sign } from 'node:crypto';
 
+process.env.TASKDESK_MODE = 'server';
 process.env.TASKDESK_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'td-computerkey-'));
 process.env.TASKDESK_SECRETS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'td-computerkey-secrets-'));
 const helperFile = path.join(process.env.TASKDESK_DATA, 'taskdesk-logins');
@@ -235,4 +236,33 @@ test('set up again binds the key: the computer is asked to rebind, and a bound k
   assert.deepEqual(msgs.map((x) => x.rebind), [false, true]);
   assert.equal(m.publicKey, bound.pub);
   assert.equal(sl.macKeyOf(P)!.bound, true);
+});
+
+test('POST /api/site-logins/computer/share reaches the shareToPhone handler instead of returning 404', async () => {
+  const { Readable } = await import('node:stream');
+  const { Router } = await import('./routes/router.ts');
+  const { register } = await import('./routes/sitelogins.ts');
+  const { LOCAL_CTX } = await import('./ctx.ts');
+  const router = new Router();
+  register(router);
+
+  const req = Object.assign(Readable.from(['{}']), {
+    method: 'POST',
+    url: '/api/site-logins/computer/share',
+    headers: { 'content-type': 'application/json' },
+    socket: { remoteAddress: '127.0.0.1' },
+  });
+  let status = 0;
+  let body = '';
+  const res = {
+    writeHead(s: number) {
+      status = s;
+    },
+    end(chunk?: string) {
+      if (chunk) body += chunk;
+    },
+  };
+  await router.handle(LOCAL_CTX, req as never, res as never, new URL('http://127.0.0.1/api/site-logins/computer/share'));
+  assert.equal(status, 200);
+  assert.deepEqual(JSON.parse(body), { ok: true, shared: 0 });
 });

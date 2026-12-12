@@ -49,6 +49,8 @@ class Api(private val pairing: Pairing) {
         const val NET_ERROR_HEADER = "X-Taskdesk-Net-Error"
         /** The phone listener dedups sends with an Idempotency-Key (server/idempotency.ts). */
         const val IDEMPOTENT_HEADER = "X-Taskdesk-Idempotent"
+        /** The shares this app made of a server's ports (`sharePort`), by "<host>:<port>". */
+        private val portShares = java.util.concurrent.ConcurrentHashMap<String, String>()
     }
 
     /**
@@ -63,6 +65,12 @@ class Api(private val pairing: Pairing) {
         Request.Builder().url(base().toHttpUrl().newBuilder().addPathSegment("media").addQueryParameter(query, value).build())
             .authorized().build()
 
+    /** A person's profile picture (`/avatar/<id>?v=…`, server/avatars.ts) with the phone's token. */
+    suspend fun avatarRequest(path: String): Request {
+        require(path.startsWith("/avatar/"))
+        return Request.Builder().url(base() + path).authorized().build()
+    }
+
     /**
      * One file of a task's preview (`/preview/<token>/…`, server/preview.ts), for the WebView's own requests
      * (ui/PreviewScreen.kt): with the bearer token (the server checks that the person may read the task) and on the
@@ -74,6 +82,38 @@ class Api(private val pairing: Pairing) {
         val b = Request.Builder().url(kotlinx.coroutines.runBlocking { base() } + path).authorized()
         for ((k, v) in headers) b.header(k, v)
         return previewClient.newCall(b.build()).execute()
+    }
+
+    /** Where links of this pairing open (NetLinks.kt): over the Taskdesk network or not, and the server's names. */
+    val netCtx: dev.taskdesk.mobile.NetLinks.Ctx get() = dev.taskdesk.mobile.NetLinks.ctxOf(pairing)
+
+    /**
+     * One request of a shared page (`/s/<id>/…`, server/meshshare.ts), for the WebView's own requests on the share's
+     * origin (ui/PreviewScreen.kt): the phone listener proxies it to the shared page's root, with the bearer token as
+     * every call and on the Taskdesk network the node's secret. Only GET and HEAD: `shouldInterceptRequest` gives no
+     * request body. Redirects come back as they are. Blocking; the caller closes the response.
+     */
+    fun shareFile(path: String, method: String, headers: Map<String, String>): okhttp3.Response {
+        require(path.startsWith("/s/") && (method == "GET" || method == "HEAD"))
+        val b = Request.Builder().url(kotlinx.coroutines.runBlocking { base() } + path).authorized().method(method, null)
+        for ((k, v) in headers) b.header(k, v)
+        return previewClient.newCall(b.build()).execute()
+    }
+
+    /**
+     * Shares a port of the server with this phone (`POST /api/mesh/shares` {port, label}, Taskdesk network only) and
+     * gives the share's id. One share per server and port while the app runs.
+     */
+    suspend fun sharePort(port: Int): String {
+        val key = "${pairing.host}:$port"
+        portShares[key]?.let { return it }
+        val text = call("/api/mesh/shares", "POST", mapOf("port" to port, "label" to "Port $port")) // i18n-ignore
+        val o = json.parseToJsonElement(text).jsonObject
+        val id = o["share"]?.jsonObject?.get("id")?.jsonPrimitive?.content
+            ?: (dev.taskdesk.mobile.NetLinks.routeLink(o["link"]?.jsonPrimitive?.content, dev.taskdesk.mobile.NetLinks.NO_CTX) as? dev.taskdesk.mobile.NetLinks.Link.Share)?.id
+        if (id == null || !dev.taskdesk.mobile.NetLinks.SHARE_ID.matches(id)) throw ApiException(0, tr("The server did not share this page."))
+        portShares[key] = id
+        return id
     }
 
     /**
@@ -259,6 +299,9 @@ class Api(private val pairing: Pairing) {
         })
 
     suspend fun models(): List<Model> = json.decodeFromString(ListSerializer(Model.serializer()), send("/api/models"))
+    /** The favourite models of the model picker (the same list on every device) and saving the whole list. */
+    suspend fun favorites(): List<dev.taskdesk.mobile.ModelRows.Pick> = json.decodeFromString(FavoritesPage.serializer(), send("/api/settings/favorites")).favorites
+    suspend fun setFavorites(list: List<dev.taskdesk.mobile.ModelRows.Pick>) { send("/api/settings/favorites", "POST", mapOf("favorites" to list.map { mapOf("provider" to it.provider, "model" to it.model) })) }
     /** Slow client: the server may ask each provider for its limits first (the iPhone waits 35 s too). */
     suspend fun providers(): List<ProviderUsage> = json.decodeFromString(ProvidersPage.serializer(), sendRaw("/api/providers", "GET", null, slow = true)).providers
     /** `refresh`: the server asks Claude for every account's numbers now instead of showing the last ones (Refresh). */
@@ -307,6 +350,8 @@ class Api(private val pairing: Pairing) {
     /** The UI language, the person's own setting on the server (settings.ts), the same one the web uses. */
     suspend fun setLanguage(code: String) { send("/api/settings/language", "POST", mapOf("language" to code)) }
 
+    suspend fun setTimeZone(timeZone: String) { send("/api/settings/time-zone", "POST", mapOf("timeZone" to timeZone)) }
+
     /** Bug reports to the Taskdesk team (docs/bug-reports.md). */
     suspend fun bugReports(): BugReportsPage = json.decodeFromString(BugReportsPage.serializer(), send("/api/bug-reports"))
     /** The report exactly as it would leave, as JSON text (`report` of the answer). */
@@ -339,10 +384,9 @@ class Api(private val pairing: Pairing) {
     }
 
     /** A task action of the phone listener's allowlist (server/mobile.ts TASK_ACTIONS): next, todo, explain, archive,
-     *  unarchive, remind, unremind, stop, resume, rename, priority, card-command. */
-    suspend fun action(id: String, name: String, body: Map<String, Any?> = emptyMap()) {
+     *  unarchive, remind, unremind, stop, resume, rename, priority, card-command, bot, take-bot. The answer's JSON text. */
+    suspend fun action(id: String, name: String, body: Map<String, Any?> = emptyMap()): String =
         send("/api/tasks/$id/$name", "POST", body)
-    }
 
     /** `model`: a model of `provider`, or "auto" (Automatic); null: the person's default. `voice`: a recording as the task.
      *  `id`: picked by the app, so the task shows before Taskdesk answers (the same id again is the same request).
@@ -423,3 +467,5 @@ internal fun encode(v: Any?): JsonElement = when (v) {
     is JsonElement -> v
     else -> JsonPrimitive(v.toString())
 }
+
+@kotlinx.serialization.Serializable internal data class FavoritesPage(val favorites: List<dev.taskdesk.mobile.ModelRows.Pick> = emptyList())

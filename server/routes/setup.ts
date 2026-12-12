@@ -1,6 +1,6 @@
 // The setup checklist (server/setupitems.ts, web/SetupChecklist.tsx).
 //   GET  /api/setup-items              { platform, items: [definition + state], open } for the person
-//   POST /api/setup-items/<id>         { action: done|undone|skip|decline|unskip, note? } (decline: "no, not needed"; unskip clears skip and decline): `by` is "agent" when a task's agent
+//   POST /api/setup-items/<id>         { action: done|undone|skip|decline|unskip|start, note? } (decline: "no, not needed"; unskip clears skip and decline; start: running in background): `by` is "agent" when a task's agent
 //                                      calls it (the `api` tool), else "person"
 //   POST /api/setup-items/agent        { ids? }: starts the "Set up Taskdesk" task with the open, not skipped items
 //                                      (or only `ids`); a second click while it works opens it again
@@ -37,7 +37,7 @@ import { starRepo } from '../githubstar.ts';
 import { modelFor } from './accounts.ts';
 import { claudeConfigured } from '../accounts.ts';
 import { broadcast, createTask, getTask, type Task } from '../store.ts';
-import { STEP_ACTIONS, cleanSteps, computerOn, defaultSteps, isStepId, loadTour, mark, saveTour, usesOf, view, type Action as StepAction, type StepId, type Tour, type Who } from '../onboarding.ts';
+import { STEP_ACTIONS, cleanSteps, computerEffect, computerOn, defaultSteps, isStepId, loadTour, mark, saveTour, usesOf, view, type Action as StepAction, type StepId, type Tour, type Who } from '../onboarding.ts';
 import { invalidateClaudeLogin, modelsReady } from '../modelready.ts';
 import { INSTALL_IDS, demoStatus, installStatus, startInstall, type InstallId } from '../installer.ts';
 import { claudeBin } from '../runner.ts';
@@ -141,7 +141,7 @@ async function checklist(ctx: Ctx) {
   return {
     platform,
     items: items.map((i, n) => ({ title: i.title, about: i.about, optional: !!i.optional, ...(i.recommended ? { recommended: true } : {}), manual: i.manual, you: i.agent.you, ...states[n] })),
-    open: states.filter((s) => s.state === 'todo').length,
+    open: states.filter((s) => s.state === 'todo' || s.state === 'running').length,
     agentTask: setupTaskOf(ctx.person)?.status === 'working' ? setupTaskOf(ctx.person)!.id : null,
     // The setup task while it is not archived (working or waiting for the person): the app shows the checklist next to it.
     setupTask: setupTaskOf(ctx.person)?.id ?? null,
@@ -298,13 +298,18 @@ async function stepEffect(ctx: Ctx, step: StepId, action: StepAction, value: unk
       if (!gh) throw new Refused(`GitHub is not signed in yet: the person signs in (\`${GH_LOGIN_CARD}\`, or the tour's Sign in). Or skip this step.`);
       return gh;
     }
-    case 'computer': {
-      // Skip is the tour's "Not now": computer use off, its checklist item declined, no permissions asked.
-      const on = action === 'done' ? computerOn(value) : false;
-      if (on === null) throw new Refused('value: "on" or "off".', 400);
-      saveSettings({ features: featuresOf({ ...getSettings().features, computerUse: on }) });
-      item('cua', on ? 'unskip' : 'decline');
-      return action === 'done' ? (on ? 'on' : 'off') : undefined;
+    case 'computer':
+    case 'access': {
+      // 'computer' Skip is the tour's "Not now": computer use off, its checklist item declined, no permissions asked.
+      // Where the permissions screen follows (a Mac's own service), only that screen turns computer use on: its Skip
+      // installs nothing and starts nothing (#1373, computerEffect in onboarding.ts).
+      const permissions = !isServer() && stepsOf(loadTour(ctx.person)).includes('access');
+      const fx = computerEffect(step, action, { value, permissions, current: getSettings().features.computerUse });
+      if (!fx) throw new Refused('value: "on" or "off".', 400);
+      if (fx.computerUse !== undefined) saveSettings({ features: featuresOf({ ...getSettings().features, computerUse: fx.computerUse }) });
+      if (fx.item) item('cua', fx.item);
+      if (step === 'access') return value;
+      return action === 'done' ? (computerOn(value) ? 'on' : 'off') : undefined;
     }
     default:
       return value;
@@ -417,7 +422,7 @@ export function register(router: Router) {
     trackTerminal(id, ctx.person);
     return json(res, 200, { terminalId: id });
   });
-  // Which GitHub App the sign-in uses (Settings › GitHub): Taskdesk Agents, or the person's own (self-hosting). A change
+  // Which GitHub App the sign-in uses (Settings › Connectors › GitHub): Taskdesk Agents, or the person's own (self-hosting). A change
   // is the person's own click (it signs them out when the token belongs to the other app), never an agent's.
   router.add(async (ctx, req, res, url) => {
     const { parts, method } = route(req, url);
@@ -428,7 +433,7 @@ export function register(router: Router) {
     try {
       if (method === 'GET') return json(res, 200, await githubApp(who));
       if (method !== 'POST') return false;
-      if (ctx.actor.kind === 'agent' || ctx.via) return json(res, 403, { error: 'Only the person changes the GitHub App, in Settings › GitHub (it signs them out of GitHub).' });
+      if (ctx.actor.kind === 'agent' || ctx.via) return json(res, 403, { error: 'Only the person changes the GitHub App, in Settings › Connectors › GitHub (it signs them out of GitHub).' });
       const body = await readBody(req);
       const app = body.reset === true ? null : { slug: String(body.slug ?? '').trim(), clientId: String(body.clientId ?? '').trim() };
       const bad = app && githubAppProblem(app);

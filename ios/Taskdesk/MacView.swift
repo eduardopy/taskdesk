@@ -22,7 +22,8 @@ struct MacView: View {
     /// This iPhone's Mac guard key (nil: none made yet), to tell whether the Mac's paired iPhone is this one.
     @State private var myKey: String? = MacGuardKey.existingPublicKey()
     @AppStorage(MacGuardKey.windowKey) private var macWindow = 120
-    private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+    /// A load is under way: the 3-second poll skips its turn instead of piling up requests behind a slow one.
+    @State private var loading = false
 
     var body: some View {
         List {
@@ -79,8 +80,15 @@ struct MacView: View {
         }
         .navigationTitle(tr("Your computer"))
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
-        .onReceive(timer) { _ in Task { await load(quiet: true) } }
+        // Reads again every 3 s while the page is open: a loop in .task (ends with the page), not a Timer.publish kept in
+        // the view, which started over each time the parent drew it again.
+        .task {
+            await load()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                if !loading { await load(quiet: true) }
+            }
+        }
     }
 
     /// This iPhone is the one the Mac trusts (the Mac's hello names the key; a hacked server could only lie about the
@@ -440,6 +448,8 @@ struct MacView: View {
 
     private func load(quiet: Bool = false) async {
         guard let api = store.api else { return }
+        loading = true
+        defer { loading = false }
         do {
             async let m = api.mac()
             async let v = api.send("/api/vault", timeout: 20)

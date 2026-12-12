@@ -90,8 +90,17 @@ fun ServerPage(api: Api, pairing: Pairing, me: Me?, offline: Boolean, onDisconne
 
     fun ask(body: Map<String, Any?>, done: String) = scope.launch {
         busy = true
+        val pickedChannel = body["channel"] as? String
         runCatching { api.askServerUpdate(body) }
-            .onSuccess { u -> state = (state ?: ServerState()).copy(update = u.copy(version = u.version ?: state?.update?.version)); note = Note(true, done) }
+            .onSuccess { u ->
+                val merged = u.copy(
+                    version = u.version ?: state?.update?.version,
+                    // The server writes the channel request to disk and updates status.json asynchronously: show the picked channel right away.
+                    channel = pickedChannel ?: u.channel,
+                )
+                state = (state ?: ServerState()).copy(update = merged)
+                note = Note(true, done)
+            }
             .onFailure { note = Note(false, it.message ?: tr("Did not work")) }
         busy = false
         delay(1500)
@@ -130,12 +139,14 @@ fun ServerPage(api: Api, pairing: Pairing, me: Me?, offline: Boolean, onDisconne
         }
 
         if (s == null) item { CircularProgressIndicator(Modifier.padding(16.dp).size(20.dp), strokeWidth = 2.dp) }
+        val canSwitch = ServerInfo.canSwitchChannel(s?.update)
         val v = s?.update?.version ?: s?.version
         if (v?.commit != null) {
             item { Head(tr("Version")) }
             item { InfoRow(tr("Running"), (ServerInfo.serverVersion(v.version, v.commit) ?: v.commit.take(7)) + (v.at?.let { " · " + DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it.toLong())) } ?: "")) }
             appVersionLabel(context)?.let { a -> item { InfoRow(tr("This app"), a) } }
-            item { InfoRow(tr("Channel"), ServerInfo.channelName(s?.update?.channel ?: v.channel)) }
+            // When the person can switch the channel in Updates below, don't show a duplicate display-only Channel row here (#1325).
+            if (!canSwitch) item { InfoRow(tr("Channel"), ServerInfo.channelName(s?.update?.channel ?: v.channel)) }
             item { InfoRow(tr("Newest"), ServerInfo.behindLabel(v.behind?.commits) ?: tr("Up to date")) }
             v.behind?.takeIf { it.commits > 0 }?.latest?.let { l -> item { SetFoot(tr("Compared with the newest Taskdesk of its channel on GitHub ({version}).", "version" to l)) } }
         }
@@ -161,6 +172,7 @@ fun ServerPage(api: Api, pairing: Pairing, me: Me?, offline: Boolean, onDisconne
                     }
                 }
                 item {
+                    val currentChannel = ServerInfo.channelId(u.channel)
                     Box {
                         SettingsRow(tr("Channel"), value = ServerInfo.channelName(u.channel), enabled = !busy && !offline) { channelOpen = true }
                         DropdownMenu(channelOpen, onDismissRequest = { channelOpen = false }, modifier = Modifier.align(Alignment.TopEnd)) {
@@ -168,11 +180,14 @@ fun ServerPage(api: Api, pairing: Pairing, me: Me?, offline: Boolean, onDisconne
                                 DropdownMenuItem(
                                     text = {
                                         androidx.compose.foundation.layout.Column {
-                                            Text(label, fontWeight = if (id == (if (u.channel == "trunk") "edge" else u.channel ?: "stable")) FontWeight.SemiBold else null)
+                                            Text(label, fontWeight = if (id == currentChannel) FontWeight.SemiBold else null)
                                             Text(tip, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = p.inkFaint)
                                         }
                                     },
-                                    onClick = { channelOpen = false; ask(mapOf("channel" to id), tr("Channel: {name}. The server follows it from the next check.", "name" to label)) },
+                                    onClick = {
+                                        channelOpen = false
+                                        if (id != currentChannel) ask(mapOf("channel" to id), tr("Channel: {name}. The server follows it from the next check.", "name" to label))
+                                    },
                                 )
                             }
                         }
@@ -186,7 +201,7 @@ fun ServerPage(api: Api, pairing: Pairing, me: Me?, offline: Boolean, onDisconne
                     when {
                         !u.installed -> tr("Automatic updates are not set up on this server yet. Once as root on the server: sudo /opt/taskdesk-deploy/scripts/update-server.sh. After that every update goes through Taskdesk.")
                         u.admin == true -> tr("Checks every 5 minutes. A new version that restarts the service waits up to 10 minutes for a moment without a working task; tasks resume after it.") + " " +
-                            (ServerInfo.channels.firstOrNull { it.first == (u.channel ?: "stable") }?.third ?: "")
+                            (ServerInfo.channels.firstOrNull { it.first == ServerInfo.channelId(u.channel) }?.third ?: "")
                         else -> tr("Everyone of the server can update it now.") + " " +
                             (u.admins?.takeIf { it.isNotEmpty() }?.let { tr("{names} can change the channel and automatic updates.", "names" to it.joinToString(", ")) } ?: tr("An admin of the server can change the channel and automatic updates."))
                     },

@@ -1,20 +1,25 @@
-// The desktop app's first screen on its own computer: "Where should your agents live?" (web/Onboarding.tsx shows it
-// before the AI setup). Self-hosted (preselected) or Taskdesk Cloud (coming soon); "only on this computer" is a small
-// grey link behind a warning. Self-hosted goes on to "Set up your server": set one up now, right here in the tour
-// (the provider picker, then the server's install live), or join a server that exists (its join code).
+// The desktop app's first screen on its own computer (web/Onboarding.tsx shows it before the AI setup): "Do you
+// already have a Taskdesk server?" No (preselected: set one up), Yes (its join code, right there) or Taskdesk Cloud
+// (coming soon); "only on this computer" is a small grey link behind a warning. No goes on to one provider list:
+// the providers Taskdesk creates a server at with an API key (`AUTO`, electron/cloudcreate.cjs: "Create it for me"
+// opens Create my server preset to that provider, `openCreateServer`) come first, then the ones with steps (the
+// cloud-config to paste, then the server's install live); one prompt for any coding agent is a line below them.
 // The setup itself is the desktop app's (electron/main.cjs through preload: serverSetupStart, onServerSetup,
 // serverSetupJoin, serverSetupForget): the same token, watcher (electron/setupwatch.cjs) and join as the setup page,
 // with the providers' steps from electron/setupclaim.cjs (CREATE, createSteps) and, first on the provider screen, one
 // prompt for any coding agent (anyPrompt: a server the person has, or a new one at any provider).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Badge, Button, Dialog } from './ui.tsx';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Badge, Button, Dialog, Skeleton } from './ui.tsx';
 import { I } from './icons.tsx';
+import { Input } from './components/ui/input.tsx';
+import { Label } from './components/ui/label.tsx';
 import { Mascot } from './Mascot.tsx';
 import { TourChoice } from './TourChoice.tsx';
 import { isTyping } from './typing.ts';
 import { serverText, useT, useTN } from './i18n.ts';
 import { pastedJoin } from './joinpaste.ts';
 import { ProviderLogo } from './providerlogos.tsx';
+import { helpPrompt } from './setupprompt.ts';
 
 /** Where Taskdesk Cloud will be announced (a plain link for now). */
 export const CLOUD_URL = 'https://taskdesk.dev/cloud';
@@ -42,75 +47,40 @@ export type SetupApp = {
   onServerSetup?: (cb: (m: SetupModel) => void) => () => void;
   serverSetupJoin?: () => Promise<boolean>;
   serverSetupForget?: () => Promise<boolean>;
+  /** Create my server (electron/createpage.cjs) preset to a provider; `tour`: its Back returns to this tour. */
+  openCreateServer?: (preset: { provider?: string; size?: string; tour?: boolean }) => Promise<boolean>;
 };
+/** Providers the desktop app creates a server at by itself with the person's API key (electron/cloudcreate.cjs
+ *  PROVIDERS, without Hostinger: it only sets up a VPS bought already, `SETUP_ONLY`). Shown first, as "Automatic". */
+export const AUTO = ['hetzner', 'digitalocean', 'vultr', 'linode'];
+/** Hostinger: Taskdesk sets up a VPS the person bought there (its API sells none), with its API key. */
+export const SETUP_ONLY = ['hostinger'];
 const inElectron = typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron');
 const onMac = inElectron && /Mac/.test(navigator.platform || navigator.userAgent);
 export const setupApp = (): SetupApp | undefined => (inElectron ? (window as Window & { taskdeskApp?: SetupApp }).taskdeskApp : undefined);
 
-type Part = 'pick' | 'server' | 'provider' | 'watch';
+type Part = 'pick' | 'provider' | 'watch';
 const plain = (e: KeyboardEvent) => !e.metaKey && !e.ctrlKey && !e.altKey;
 const copy = (text: string) => navigator.clipboard?.writeText(text).catch(() => {});
 const ENDED = ['joined', 'gone', 'tampered', 'expired', 'noreport'];
 
-/** For a coding agent: the failed step and the server's log, to find out what went wrong. */
-export function failurePrompt(v: SetupView): string {
-  const failed = v.steps.find((s) => s.status === 'failed');
-  return [
-    `My new Taskdesk server's setup stopped${failed ? ` at "${failed.label}"` : ''}${failed?.text ? `: ${failed.text}` : '.'}`,
-    v.server.ip ? `The server: ${[v.server.ip, v.server.meshHost, v.server.providerName].filter(Boolean).join(' · ')} (Ubuntu 24.04).` : '',
-    'Find out why from the log below (and on the server if you can reach it), and tell me how to fix it. The installer is https://taskdesk.dev/install.sh; running it again on the server goes on where it stopped.',
-    '',
-    'What the server logged:',
-    '```',
-    ...v.log,
-    '```',
-    '',
-  ]
-    .filter((l, i) => l || i > 2)
-    .join('\n');
-}
-
-/** For a coding agent: the server is not reachable (firewall) or the watch shows an error; what to open and where. */
-export function fixPrompt(v: SetupView): string {
-  const where = [v.server.ip, v.server.meshHost, v.server.provider !== 'other' ? v.server.providerName : ''].filter(Boolean).join(' · ');
-  const port = (x?: string) => (x === 'ok' ? 'open' : x === 'fail' ? 'closed' : 'not checked yet');
-  return [
-    `My new Taskdesk server${where ? ` (${where}, Ubuntu 24.04)` : ''} is installing itself, and the Taskdesk desktop app reports a problem.`,
-    v.error ? `The app shows: ${v.error}` : null,
-    v.checks.tcp || v.checks.udp ? `Checked from my computer: 443/tcp ${port(v.checks.tcp)}, 3478/udp ${port(v.checks.udp)}.` : null,
-    v.fix ? `The app's hint for ${v.fix.name}: open ${v.fix.ports}. ${v.fix.text}` : null,
-    '',
-    'The server must accept 443/tcp, 3478/udp and 41642/udp inbound from anywhere. Open them in the firewall in front of it (the provider\'s cloud firewall or security group) with the provider\'s CLI or API and my existing login, or tell me exactly where to click in its console. Never ask me to paste an API token into the chat. Do not reinstall the server: the install goes on by itself once the ports are open, and the app joins it when it is ready.',
-    ...(v.log.length ? ['', 'What the server logged:', '```', ...v.log, '```'] : []),
-    '',
-  ]
-    .filter((l) => l !== null)
-    .join('\n');
-}
-
-/** The watch screen's one "Copy for my agent": a failed step's log first, else the reachability problem or error. */
-export function helpPrompt(v: SetupView | undefined): string {
-  if (!v) return '';
-  if (v.phase === 'failed' && v.log.length) return failurePrompt(v);
-  if (v.fix || v.error) return fixPrompt(v);
-  return '';
-}
-
 /**
  * `warn`/`setWarn`: the "Only on this computer?" dialog (the tour's Skip opens it too). `onHere`: this computer after
- * all, the tour goes on as before.
+ * all, the tour goes on as before; without it (the Windows app's own start page, web/where.tsx) there is no such choice.
  */
-export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn: boolean; setWarn: (on: boolean) => void }) {
+export function WhereFlow({ onHere, warn, setWarn }: { onHere?: () => void; warn: boolean; setWarn: (on: boolean) => void }) {
   const tr = useT();
   const tn = useTN();
   const [part, setPart] = useState<Part>('pick');
-  // "Set up your server": set one up now (default) or join one.
+  // "Do you already have a Taskdesk server?": no, set one up (default), or yes, join it with its code.
   const [opt, setOpt] = useState<'new' | 'join'>('new');
+  // An automatic provider's own steps instead of Create it for me ("Create it yourself", D).
+  const [manual, setManual] = useState(false);
   const [code, setCode] = useState('');
   const [joinErr, setJoinErr] = useState('');
   const [joining, setJoining] = useState(false);
   const [model, setModel] = useState<SetupModel | null>(null);
-  const [prov, setProv] = useState('digitalocean');
+  const [prov, setProv] = useState('hetzner');
   const [more, setMore] = useState(false);
   const [flash, setFlash] = useState('');
   // Which copy button just copied ('prompt', 'data', 'help'): its label says Copied for a moment.
@@ -143,9 +113,21 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
     setCopied(key);
     window.setTimeout(() => setCopied((x) => (x === key ? '' : x)), 2000);
   };
-  const providers = model?.providers ?? [];
+  const canCreate = !!app?.openCreateServer;
+  // The automatic ones first (only where this app can create them), then the rest in the website's order.
+  const providers = useMemo(() => {
+    const all = model?.providers ?? [];
+    const auto = canCreate ? AUTO.map((id) => all.find((x) => x.id === id)).filter((x): x is SetupProvider => !!x) : [];
+    return [...auto, ...all.filter((x) => !auto.includes(x))];
+  }, [model?.providers, canCreate]);
+  const isAuto = (id: string) => canCreate && AUTO.includes(id);
   const p = providers.find((x) => x.id === prov) ?? providers[0];
-  const shown = useMemo(() => providers.filter((x) => !x.more || more || x.id === prov), [providers, more, prov]);
+  const shown = useMemo(() => providers.filter((x) => isAuto(x.id) || !x.more || more || x.id === prov), [providers, more, prov, canCreate]);
+  const autoNow = !!p && isAuto(p.id) && !manual;
+  const createIt = useCallback(() => {
+    if (!p || !app?.openCreateServer) return;
+    void app.openCreateServer({ provider: p.id, tour: true }).catch((e: unknown) => say(String((e as Error)?.message || e)));
+  }, [p, app]);
 
   const startSetup = useCallback(() => {
     setPart('provider');
@@ -157,7 +139,8 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
   }, []);
   const pickServer = useCallback(() => {
     setWarn(false);
-    setPart('server');
+    setPart('pick');
+    setOpt('new');
   }, [setWarn]);
   // Set one up now: a setup that already runs (a restart of the app, Back) goes straight to its waiting screen.
   const serverNext = useCallback(() => {
@@ -217,13 +200,12 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
   const startOver = useCallback(() => {
     void app?.serverSetupForget?.().then(() => {
       setModel(null);
-      setPart('server');
+      setPart('pick');
     });
   }, [app]);
   const back = useCallback(() => {
     if (part === 'watch') setPart('provider');
-    else if (part === 'provider') setPart('server');
-    else if (part === 'server') setPart('pick');
+    else if (part === 'provider') setPart('pick');
   }, [part]);
 
   // A join code pasted anywhere on these screens: on to Join with it.
@@ -233,7 +215,7 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
       if (!pasted) return;
       // Always ours, also in the join field: the browser's own paste would put the code in a second time after ours.
       e.preventDefault();
-      setPart('server');
+      setPart('pick');
       setOpt('join');
       setCode(pasted);
       setJoinErr('');
@@ -258,7 +240,7 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
         if (e.key === 'Escape') {
           e.preventDefault();
           (document.activeElement as HTMLElement | null)?.blur();
-          if (part === 'server' && opt === 'join') setOpt('new');
+          if (part === 'pick' && opt === 'join') setOpt('new');
         }
         return;
       }
@@ -270,22 +252,29 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
       };
       if ((e.key === 'Escape' || e.key === 'ArrowLeft' || e.key === 'Backspace') && part !== 'pick') return act(back);
       if (part === 'pick') {
-        if (e.key === '1' || e.key === 'Enter') return act(pickServer);
-        if (e.key === '2') return act(() => window.open(CLOUD_URL, '_blank', 'noopener'));
-        if (k === 'h' || e.key === 'Escape') return act(() => setWarn(true));
-      } else if (part === 'server') {
         if (e.key === '1') return act(() => setOpt('new'));
         if (e.key === '2') return act(() => setOpt('join'));
+        if (e.key === '3') return act(() => window.open(CLOUD_URL, '_blank', 'noopener'));
         if (e.key === 'Enter') return act(opt === 'join' ? joinNow : serverNext);
+        if (onHere && (k === 'h' || e.key === 'Escape')) return act(() => setWarn(true));
       } else if (part === 'provider') {
         const i = shown.findIndex((x) => x.id === prov);
-        if (e.key === 'ArrowDown' || k === 'j') return act(() => shown[i + 1] && setProv(shown[i + 1].id));
-        if (e.key === 'ArrowUp' || k === 'k') return act(() => shown[i - 1] && setProv(shown[i - 1].id));
-        if (/^[1-9]$/.test(e.key) && shown[Number(e.key) - 1]) return act(() => setProv(shown[Number(e.key) - 1].id));
+        const pick = (id: string) => {
+          setProv(id);
+          setManual(false);
+        };
+        if (e.key === 'ArrowDown' || k === 'j') return act(() => shown[i + 1] && pick(shown[i + 1].id));
+        if (e.key === 'ArrowUp' || k === 'k') return act(() => shown[i - 1] && pick(shown[i - 1].id));
+        if (/^[1-9]$/.test(e.key) && shown[Number(e.key) - 1]) return act(() => pick(shown[Number(e.key) - 1].id));
         if (k === 'm') return act(() => setMore((x) => !x));
+        if (k === 'a') return act(copyPrompt);
+        if (k === 'd' && p && isAuto(p.id)) return act(() => setManual((x) => !x));
+        if (autoNow) {
+          if (e.key === 'Enter') return act(createIt);
+          return;
+        }
         if (k === 'o') return act(openProvider);
         if (k === 'c') return act(copyAgain);
-        if (k === 'a') return act(copyPrompt);
         if (e.key === 'Enter' && p) return act(toWatch);
       } else if (part === 'watch') {
         if (e.key === 'Enter' && v?.join && !model?.joining) return act(() => void app?.serverSetupJoin?.());
@@ -297,7 +286,7 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [warn, part, opt, prov, shown, p, v, model?.joining, app, back, pickServer, setWarn, joinNow, serverNext, openProvider, copyAgain, copyPrompt, toWatch, help, copyHelp, showData]);
+  }, [warn, part, opt, prov, shown, p, v, model?.joining, app, back, pickServer, setWarn, joinNow, serverNext, openProvider, copyAgain, copyPrompt, toWatch, help, copyHelp, showData, autoNow, createIt, canCreate]);
 
   const quiet = part === 'watch' && (!v || v.phase === 'waiting') && now - watchSince > 5 * 60_000;
 
@@ -305,50 +294,20 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
     <>
       {part === 'pick' && (
         <section className="tour-card tw-wide">
-          <Mascot say={tr('Hi! I’ll walk you through. First: where should your agents live?')} />
+          <Mascot say={opt === 'join' ? tr('Paste the code your server gave you.') : tr('Hi! I’ll walk you through. First: do you have a Taskdesk server yet?')} />
           <p className="tour-eyebrow">{tr('Welcome')}</p>
-          <h1>{tr('Where should your agents live?')}</h1>
-          <p className="tour-lede">{tr('On a server they keep working while this computer sleeps, and you answer them from your phone too.')}</p>
-          <div className="tw-cards" role="radiogroup" aria-label={tr('Where should your agents live?')}>
-            <TourChoice on k="1" title={tr('Self-hosted')} icon={<I.server />} onPick={pickServer}>
-              {tr('Your own small server at a provider you pick. We guide every step.')}
-              <span className="tw-facts">
-                <span>{tr('About 15 minutes')}</span>
-                <span>{tr('You pay the provider directly')}</span>
-                <span>{tr('Your data on your own server')}</span>
-              </span>
+          <h1>{tr('Do you already have a Taskdesk server?')}</h1>
+          <p className="tour-lede">{tr('Your agents run on your own small server: they keep working while this computer sleeps, and you answer them from your phone too.')}</p>
+          <div className="tour-uses stack" role="radiogroup" aria-label={tr('Do you already have a Taskdesk server?')}>
+            <TourChoice on={opt === 'new'} k="1" title={tr('No, set one up for me')} icon={<I.server />} onPick={() => setOpt('new')}>
+              {tr('Recommended. Pick a provider: at most of them Taskdesk creates it for you with an API key. You pay the provider directly, your data stays on your server.')}
+            </TourChoice>
+            <TourChoice on={opt === 'join'} k="2" title={tr('Yes, I have a join code')} onPick={() => setOpt('join')}>
+              {tr('Paste its join code. Taskdesk opens on it; its own setup goes on there.')}
             </TourChoice>
             {/* i18n-ignore (a product name) */}
-            <TourChoice on={false} disabled k="2" title="Taskdesk Cloud" icon={<I.globe />} badge={<Badge tone="outline" className="tw-soon">{tr('Coming soon')}</Badge>} onPick={() => window.open(CLOUD_URL, '_blank', 'noopener')}>
+            <TourChoice on={false} disabled k="3" title="Taskdesk Cloud" icon={<I.globe />} badge={<Badge tone="outline" className="tw-soon">{tr('Coming soon')}</Badge>} onPick={() => window.open(CLOUD_URL, '_blank', 'noopener')}>
               {tr('We run the server for you. Pay by card, nothing to set up.')}
-              <span className="tw-cta">{tr('Tell me when ready')}</span>
-            </TourChoice>
-          </div>
-          {/* The app's service starts with the app, so macOS has shown its background notice by now (its Login Items). */}
-          {onMac && <p className="tour-note">{tr('macOS may show a notice that Taskdesk can run in the background. That is expected: it keeps your agents working while the window is closed.')}</p>}
-          <div className="tour-foot">
-            <Button variant="ghost" size="sm" className="tw-local" kbd="H" onClick={() => setWarn(true)} tip={tr('Agents run only while this computer is on (H)')}>
-              {tr('Not recommended: only use Taskdesk on this computer for now')}
-            </Button>
-            <Button variant="primary" kbd="↵" onClick={pickServer}>
-              {tr('Continue')}
-            </Button>
-          </div>
-        </section>
-      )}
-
-      {part === 'server' && (
-        <section className="tour-card">
-          <Mascot say={opt === 'join' ? tr('Paste the code your server gave you.') : tr('Let’s make your server. I’ll show each click.')} />
-          <p className="tour-eyebrow">{tr('Self-hosted')}</p>
-          <h1>{tr('Set up your server')}</h1>
-          <p className="tour-lede">{tr('Any Ubuntu 24.04 machine with a cloud provider. You paste one block into it, Taskdesk follows the install and joins it by itself. No SSH needed.')}</p>
-          <div className="tour-uses stack" role="radiogroup" aria-label={tr('Set up your server')}>
-            <TourChoice on={opt === 'new'} k="1" title={tr('Set one up now')} onPick={() => setOpt('new')}>
-              {tr('Pick a provider, create the machine, and watch it install right here.')}
-            </TourChoice>
-            <TourChoice on={opt === 'join'} k="2" title={tr('I already have a Taskdesk server')} onPick={() => setOpt('join')}>
-              {tr('Paste its join code. Taskdesk opens on it; its own setup goes on there.')}
             </TourChoice>
           </div>
           {opt === 'join' && (
@@ -359,9 +318,10 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
                 joinNow();
               }}
             >
-              <label className="tour-field">
-                <span>{tr('Your server’s join code')}</span>
-                <input
+              <div className="tour-field">
+                <Label htmlFor="tour-join-code">{tr('Your server’s join code')}</Label>
+                <Input
+                  id="tour-join-code"
                   autoFocus
                   value={code}
                   onChange={(e) => {
@@ -373,18 +333,25 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
                   autoComplete="off"
                   disabled={joining}
                 />
-              </label>
+              </div>
               {joinErr && <p className="tm-note err">{joinErr}</p>}
               <p className="tour-note">{tn('The server’s setup showed it at the end (also in the SSH login message). Lost it? Run {cmd} on the server, or make one in its Settings › Taskdesk network. On a tailnet its https address works too.', { cmd: <code>sudo taskdesk-join</code> })}</p>
             </form>
           )}
           {opt === 'new' && !canSetUp && <p className="tour-note">{tr('This version of the desktop app sets servers up on its own page: File › Set Up a New Server….')}</p>}
+          {/* The app's service starts with the app, so macOS has shown its background notice by now (its Login Items). */}
+          {onMac && <p className="tour-note">{tr('macOS may show a notice that Taskdesk can run in the background. That is expected: it keeps your agents working while the window is closed.')}</p>}
           <div className="tour-foot">
-            <Button variant="ghost" kbd="←" onClick={back}>
-              {tr('Back')}
-            </Button>
+            {/* Without onHere (the Windows app, web/where.tsx: no service of its own) there is no "this computer". */}
+            {onHere ? (
+              <Button variant="ghost" size="sm" className="tw-local" kbd="H" onClick={() => setWarn(true)} tip={tr('Agents run only while this computer is on (H)')}>
+                {tr('Not recommended: only use Taskdesk on this computer for now')}
+              </Button>
+            ) : (
+              <span />
+            )}
             {opt === 'join' ? (
-              <Button variant="primary" kbd="↵" disabled={!code.trim() || joining} onClick={joinNow}>
+              <Button busy={joining} variant="primary" kbd="↵" disabled={!code.trim() || joining} onClick={joinNow}>
                 {joining ? tr('Joining…') : tr('Join')}
               </Button>
             ) : (
@@ -398,63 +365,102 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
 
       {part === 'provider' && (
         <section className="tour-card tw-wide">
-          <Mascot say={tr('Got a coding agent? Hand it one prompt. Or pick your provider and I show each click.')} />
+          <Mascot say={autoNow ? tr('This one I can create for you. You only need an API key.') : tr('Pick your provider. I show each click.')} />
           <p className="tour-eyebrow">{tr('Set up your server')}</p>
           <h1>{tr('Where should your server run?')}</h1>
           {!p ? (
             <p className="muted">{tr('Preparing your setup…')}</p>
           ) : (
             <>
-              <div className="tw-agent tw-agent-top">
-                <span className="tw-agent-icon" aria-hidden>
-                  <I.terminal />
-                </span>
-                <div className="tw-agent-text">
-                  <b>{tr('Let your coding agent set it up')}</b>
-                  <span>{tr('For a server you already have or a new one at any provider. Paste the prompt into Claude Code, Codex or another coding agent. It asks before anything costs money; you watch the install here.')}</span>
-                </div>
-                <Button variant="primary" kbd="A" onClick={copyPrompt} tip={tr('Copy the prompt for your coding agent (A)')}>
-                  {copied === 'prompt' ? tr('Copied') : tr('Copy prompt')}
-                </Button>
-              </div>
-              <p className="tw-or">
-                <span>{tr('or do it yourself')}</span>
-              </p>
               <div className="tw-prov">
                 <div className="tw-prov-list" role="radiogroup" aria-label={tr('Provider')}>
                   {shown.map((x, i) => (
-                    <TourChoice key={x.id} on={x.id === prov} k={i < 9 ? String(i + 1) : undefined} title={x.name} icon={<ProviderLogo id={x.id} />} className="tw-prov-item" onPick={() => setProv(x.id)}>
-                      {x.where}
-                    </TourChoice>
+                    <Fragment key={x.id}>
+                      {i === 0 && isAuto(x.id) && <p className="tw-prov-group">{tr('Taskdesk creates it for you')}</p>}
+                      {!isAuto(x.id) && (i === 0 || isAuto(shown[i - 1].id)) && <p className="tw-prov-group">{tr('With steps')}</p>}
+                      <TourChoice
+                        on={x.id === prov}
+                        k={i < 9 ? String(i + 1) : undefined}
+                        title={x.name}
+                        icon={<ProviderLogo id={x.id} />}
+                        className="tw-prov-item"
+                        onPick={() => {
+                          setProv(x.id);
+                          setManual(false);
+                        }}
+                      >
+                        {x.where}
+                      </TourChoice>
+                    </Fragment>
                   ))}
                   <Button variant="ghost" size="sm" kbd="M" onClick={() => setMore((x) => !x)} aria-expanded={more} tip={tr('Show every provider (M)')}>
                     {more ? tr('Fewer providers') : tr('More providers')}
                   </Button>
                 </div>
                 <div className="tw-prov-steps">
-                  <div className="tw-prov-head">
-                    <ProviderLogo id={p.id} />
-                    <b>{p.name}</b>
-                    <Button variant="primary" size="sm" kbd="O" onClick={openProvider} tip={p.url ? tr('Copy the user data and open {name} in your browser (O)', { name: p.name }) : tr('Copy the user data (O)')}>
-                      {p.url ? tr('Open {name}', { name: p.name }) : tr('Copy the user data')}
-                    </Button>
-                  </div>
-                  <ol className="tw-steps">
-                    {p.steps.map((s) => (
-                      <li key={s}>{s}</li>
-                    ))}
-                  </ol>
-                  <div className="tw-paste">
-                    <div className="tw-paste-head">
-                      <b>{p.kind === 'line' ? tr('The line to paste') : p.kind === 'bash' ? tr('The script to paste') : tr('The user data to paste')}</b>
-                      <Button size="sm" kbd="C" onClick={copyAgain} tip={tr('Copy it again (C)')}>
-                        {copied === 'data' ? tr('Copied') : tr('Copy')}
-                      </Button>
-                    </div>
-                    <pre className="tw-paste-code">{p.userData}</pre>
-                  </div>
+                  {autoNow ? (
+                    <>
+                      <div className="tw-prov-head">
+                        <ProviderLogo id={p.id} />
+                        <b>{tr('Create it at {name}', { name: p.name })}</b>
+                      </div>
+                      <ol className="tw-steps">
+                        <li>{tr('Make an API key at {name} (the next page links to it).', { name: p.name })}</li>
+                        <li>{tr('Paste it and pick a size; the price per month shows before you create.')}</li>
+                        <li>{tr('Taskdesk creates the server, installs it and joins it. The key stays in this app only.')}</li>
+                      </ol>
+                      <div className="tw-row">
+                        <Button variant="ghost" size="sm" kbd="D" onClick={() => setManual(true)} tip={tr('Create it in {name}’s console yourself and paste the setup (D)', { name: p.name })}>
+                          {tr('Create it yourself')}
+                        </Button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="tw-prov-head">
+                        <ProviderLogo id={p.id} />
+                        <b>{p.name}</b>
+                        <Button variant="primary" size="sm" kbd="O" onClick={openProvider} tip={p.url ? tr('Copy the user data and open {name} in your browser (O)', { name: p.name }) : tr('Copy the user data (O)')}>
+                          {p.url ? tr('Open {name}', { name: p.name }) : tr('Copy the user data')}
+                        </Button>
+                      </div>
+                      {SETUP_ONLY.includes(p.id) && canCreate && (
+                        <p className="tour-note">
+                          {tr('Bought a VPS there already?')}{' '}
+                          <Button variant="ghost" size="sm" onClick={createIt}>
+                            {tr('Set it up with an API key')}
+                          </Button>
+                        </p>
+                      )}
+                      <ol className="tw-steps">
+                        {p.steps.map((x) => (
+                          <li key={x}>{x}</li>
+                        ))}
+                      </ol>
+                      <div className="tw-paste">
+                        <div className="tw-paste-head">
+                          <b>{p.kind === 'line' ? tr('The line to paste') : p.kind === 'bash' ? tr('The script to paste') : tr('The user data to paste')}</b>
+                          <Button size="sm" kbd="C" onClick={copyAgain} tip={tr('Copy it again (C)')}>
+                            {copied === 'data' ? tr('Copied') : tr('Copy')}
+                          </Button>
+                        </div>
+                        <pre className="tw-paste-code">{p.userData}</pre>
+                      </div>
+                      {isAuto(p.id) && (
+                        <Button variant="ghost" size="sm" kbd="D" onClick={() => setManual(false)}>
+                          {tr('Let Taskdesk create it instead')}
+                        </Button>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
+              <p className="tour-note tw-agent-line">
+                <I.terminal /> {tr('A server you already have, or a coding agent that should do it?')}{' '}
+                <Button variant="ghost" size="sm" kbd="A" onClick={copyPrompt} tip={tr('Copy the prompt for your coding agent (A)')}>
+                  {copied === 'prompt' ? tr('Copied') : tr('Copy one prompt')}
+                </Button>
+              </p>
             </>
           )}
           {flash && <p className="tour-note tw-flash" role="status">{flash}</p>}
@@ -462,9 +468,15 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
             <Button variant="ghost" kbd="←" onClick={back}>
               {tr('Back')}
             </Button>
-            <Button variant="primary" kbd="↵" disabled={!p} onClick={toWatch} tip={tr('Once your agent or you created the server (↵)')}>
-              {tr('Watch the install')}
-            </Button>
+            {autoNow ? (
+              <Button variant="primary" kbd="↵" onClick={createIt}>
+                {tr('Create it for me')}
+              </Button>
+            ) : (
+              <Button variant="primary" kbd="↵" disabled={!p} onClick={toWatch} tip={tr('Once your agent or you created the server (↵)')}>
+                {tr('Watch the install')}
+              </Button>
+            )}
           </div>
         </section>
       )}
@@ -486,7 +498,7 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
             <ul className="tour-checks tw-watch">
               {v.steps.map((s) => (
                 <li key={s.id} className={`tour-check tw-${s.status}`}>
-                  <span className="tour-check-mark">{s.status === 'done' ? <I.check /> : s.status === 'running' ? <span className="spin sm" /> : s.status === 'failed' ? '!' : ''}</span>
+                  <span className="tour-check-mark">{s.status === 'done' ? <I.check /> : s.status === 'running' ? <Skeleton shape="circle" /> : s.status === 'failed' ? '!' : ''}</span>
                   <span className="tour-check-text">
                     <b>{serverText(s.label)}</b>
                     {s.id === 'start' && v.server.ip ? (
@@ -568,7 +580,7 @@ export function WhereFlow({ onHere, warn, setWarn }: { onHere: () => void; warn:
         </section>
       )}
 
-      {warn && (
+      {warn && onHere && (
         <Dialog onClose={pickServer} className="tw-warn" aria-label={tr('Only on this computer?')}>
           <h2>{tr('Only on this computer?')}</h2>
           <ul className="tw-warn-list">

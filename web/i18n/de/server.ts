@@ -336,7 +336,7 @@ export const DE_SERVER: Record<string, string> = {
   'Login for {sites}?': 'Login für {sites}?',
   'SMS code for {site}?': 'SMS-Code für {site}?',
   'Take over {bot}?': '{bot} übernehmen?',
-  '{from} hands this Bot over to you. Open its settings to take it over.': '{from} übergibt dir diesen Bot. Öffne seine Einstellungen, um ihn zu übernehmen.',
+  '{from} hands this Bot over to you. Open its chat to take it over or say no.': '{from} übergibt dir diesen Bot. Öffne seinen Chat, um ihn zu übernehmen oder abzulehnen.',
   '{name} wants to connect': '{name} möchte sich verbinden',
   'Allow it to run your tasks, or refuse it.': 'Erlaube ihm, deine Aufgaben auszuführen, oder lehne ab.',
 

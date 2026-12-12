@@ -91,7 +91,7 @@ export function guessProvider({ vendor = '', product = '', bios = '', asset = ''
 export function firewallFix(provider, claimFile = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'electron', 'setupclaim.cjs')) {
   try {
     const p = createRequire(import.meta.url)(claimFile).providerOf(provider);
-    return `Open 443/tcp, 3478/udp and 41642/udp in the firewall in front of the server (${p.name}): ${p.fix}`;
+    return `Open 443/tcp, 8444/tcp, 3478/udp and 41642/udp in the firewall in front of the server (${p.name}): ${p.fix}`;
   } catch {
     return '';
   }

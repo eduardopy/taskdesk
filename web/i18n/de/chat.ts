@@ -98,6 +98,7 @@ export const DE_CHAT: Record<string, string> = {
   'new task': 'neue Aufgabe',
   'reminder': 'Erinnerung',
   'Passed': 'Vorbei',
+  'Remind me {when}': 'Erinnere mich {when}',
   'This time has passed: pick another one in Remind me': 'Diese Zeit ist vorbei: wähle eine andere unter „Erinnern“',
   'Hides this task until {when}; then the agent goes on by itself': 'Blendet diese Aufgabe bis {when} aus; dann macht der Agent von selbst weiter',
   'Hides this task until {when}; then it comes back to Needs you': 'Blendet diese Aufgabe bis {when} aus; dann kommt sie zurück zu „Braucht dich“',
@@ -213,7 +214,7 @@ export const DE_CHAT: Record<string, string> = {
   'Hide details': 'Details ausblenden',
   'Details: folder, model, files': 'Details: Ordner, Modell, Dateien',
   'Terminal in the task folder': 'Terminal im Ordner der Aufgabe',
-  'Open in Claude Code': 'In Claude Code öffnen',
+  'Open in {cli}': 'In {cli} öffnen',
   'stops the background run': 'stoppt den Lauf im Hintergrund',
   'More actions': 'Weitere Aktionen',
 

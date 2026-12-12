@@ -80,7 +80,11 @@ data class Pairing(val host: String, val port: Int, val token: String, val mesh:
 
         /** What the app says to a computer's join code (`isComputerJoin`) instead of "not a connection link". */
         fun computerCodeHint(): String =
-            tr("This code is for a computer. On a computer that is in already, open Settings › Taskdesk network › Add a phone and scan that code.")
+            tr("This code is for a computer. On a computer that is in already, open Settings › Places › Taskdesk network › Add a phone and scan that code.")
+
+        /** Full error text for a `taskdesk://join` link that could not be used (#1358). */
+        fun joinLinkError(link: String): String =
+            if (isComputerJoin(link)) computerCodeHint() else tr("Not a Taskdesk network join code.")
 
         private fun query(raw: String): Map<String, String> = raw.split('&').mapNotNull {
             val i = it.indexOf('=')

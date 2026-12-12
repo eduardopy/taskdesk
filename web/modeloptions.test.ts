@@ -35,7 +35,7 @@ test('claudeOptions: aliases, full ids, suffixes; unknown models have none', () 
 test('codexOptions: reasoning levels and service tiers from model/list', () => {
   const o = codexOptions({
     supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'medium', description: '' }, { reasoningEffort: 'xhigh', description: '' }],
-    defaultReasoningEffort: 'medium',
+    defaultReasoningEffort: 'low',
     serviceTiers: [{ id: 'fast', name: 'Fast', description: '' }, { id: 'default', name: 'Default', description: '' }],
     additionalSpeedTiers: ['fast', 'ultrafast'],
   });
