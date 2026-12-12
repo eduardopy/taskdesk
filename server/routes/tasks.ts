@@ -92,9 +92,10 @@ export function resolveRemind(task: Task, body: Record<string, unknown>, now = D
   // Words ("tomorrow 9:00", "mon 9am") are a wall-clock time of the person who clicks: the app reads them in its own
   // time zone and sends that `until`, so keep it; the server's zone is only the fallback for a click without one.
   // Relative and ISO times mean the same everywhere and count from the click, so the server reads those itself.
+  // The iPhone sends `until: 0` for words it cannot read itself (RemindTime.of): that is a click without one too.
   const clicked = Number(body.until);
   const words = typeof at === 'string' && !/^\d+$/.test(at.trim()) && !/^\+|^\d{4}-\d{2}-\d{2}T/.test(at.trim());
-  const until = words && body.until !== undefined && Number.isFinite(clicked) ? clicked : typeof at === 'string' && !/^\d+$/.test(at.trim()) ? remindAtOf(at, now) : Number(at);
+  const until = words && Number.isFinite(clicked) && clicked > 0 ? clicked : typeof at === 'string' && !/^\d+$/.test(at.trim()) ? remindAtOf(at, now) : Number(at);
   if (until === null || !Number.isFinite(until) || until <= now) return { error: 'Pick a time in the future.' };
   return { until, then: reply ? { reply, ...(askId ? { askId } : {}) } : null, ...(title ? { title: title.slice(0, 90) } : {}) };
 }
