@@ -20,6 +20,10 @@ test('gate skip marker takes precedence over timeout', () => {
     gateFailure(r(null, 'TASKDESK_SKIP nothing', '', true)),
     null
   );
+  // The run decision agrees with the log: a gate that said skip and then hung starts no run.
+  assert.deepEqual(gateDecision(r(null, 'checked\nTASKDESK_SKIP nothing\n', '', true)), { run: false });
+  // Without the marker a timeout still starts the run, so a broken gate never hides one.
+  assert.equal(gateDecision(r(null, 'checking…', '', true)).run, true);
 });
 
 test('exit 1 or a TASKDESK_SKIP line skips; exit 0 runs with the output; other exits run with a note', () => {

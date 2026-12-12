@@ -4,6 +4,7 @@
 //   exit 0                          → the run starts; the gate's output goes along with the prompt
 //   exit 1, or a line TASKDESK_SKIP → no run, nothing in the chat (like `test`, `grep -q`, `jq -e`)
 //   any other exit, a timeout       → the run starts with a note that the gate failed (a broken gate never hides a run)
+//   a TASKDESK_SKIP line, then a timeout → no run: the gate had already answered (gateFailure logs no failure either)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,7 +20,7 @@ export type GateDecision = { run: false } | { run: true; note: string };
 
 /** What a gate's result means for the run (pure). */
 export function gateDecision(r: GateResult): GateDecision {
-  if (!r.timedOut && (r.code === SKIP_CODE || new RegExp(`^${SKIP_MARKER}\\b`, 'm').test(r.out))) return { run: false };
+  if ((!r.timedOut && r.code === SKIP_CODE) || new RegExp(`^${SKIP_MARKER}\\b`, 'm').test(r.out)) return { run: false };
   const out = r.out.trim().slice(-MAX_OUT);
   if (!r.timedOut && r.code === 0) return { run: true, note: out ? `\n\n[Taskdesk: the gate of this run printed:]\n${out}` : '' };
   const why = r.timedOut ? `did not finish in ${GATE_TIMEOUT / 1000} s` : `exited with ${r.code}`;
