@@ -330,6 +330,8 @@ export type ChatEvent = { id: string; at: number; hidden?: 'rewound' | 'cancelle
 
 type EventInput = ChatEvent extends infer E ? (E extends ChatEvent ? Omit<E, 'id' | 'at'> : never) : never;
 
+/** The set of lists task-commands.json has (listsKey), so it is written only when that changes. */
+let commandsKey: string | null = null;
 let tasks: Task[] = load();
 /** The same tasks by id: getTask runs for every event and live message, and a find over ~1600 tasks each time added up. */
 let byId = new Map(tasks.map((t) => [t.id, t]));
@@ -365,24 +367,69 @@ type Listener = (msg: unknown) => void;
 const listeners = new Set<Listener>();
 
 function load(): Task[] {
-  let list: Task[];
+  let text: string;
   try {
-    list = JSON.parse(fs.readFileSync(TASKS_FILE, 'utf8')) as Task[];
+    text = fs.readFileSync(TASKS_FILE, 'utf8');
+  } catch (e) {
+    // Only a missing file starts empty; any other read error must not start empty and overwrite tasks.json.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw new Error(`tasks.json could not be read: ${(e as Error).message}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
   } catch {
+    const aside = `${TASKS_FILE}.broken-${Date.now()}`;
+    fs.renameSync(TASKS_FILE, aside);
+    console.error(`[store] tasks.json did not read as JSON; kept as ${path.basename(aside)}`);
     return [];
   }
-  let commands: Record<string, unknown[]> = {};
+  if (!Array.isArray(parsed)) {
+    const aside = `${TASKS_FILE}.broken-${Date.now()}`;
+    fs.renameSync(TASKS_FILE, aside);
+    console.error(`[store] tasks.json is not a list; kept as ${path.basename(aside)}`);
+    return [];
+  }
+  const list = parsed as Task[];
+  let commands: Record<string, unknown[]> | null = null;
+  let cmdText: string | null = null;
   try {
-    commands = JSON.parse(fs.readFileSync(COMMANDS_FILE, 'utf8')) as Record<string, unknown[]>;
-  } catch {}
+    cmdText = fs.readFileSync(COMMANDS_FILE, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new Error(`task-commands.json could not be read: ${(e as Error).message}`);
+    }
+    // No file yet (or a broken one was moved aside): do not write an empty `{}` file until commands exist.
+    commandsKey = '';
+  }
+  if (cmdText !== null) {
+    let parsedCmd: unknown;
+    try {
+      parsedCmd = JSON.parse(cmdText);
+    } catch {
+      const aside = `${COMMANDS_FILE}.broken-${Date.now()}`;
+      fs.renameSync(COMMANDS_FILE, aside);
+      console.error(`[store] task-commands.json did not read as JSON; kept as ${path.basename(aside)}`);
+      commandsKey = '';
+    }
+    if (parsedCmd !== undefined) {
+      if (!parsedCmd || typeof parsedCmd !== 'object' || Array.isArray(parsedCmd)) {
+        const aside = `${COMMANDS_FILE}.broken-${Date.now()}`;
+        fs.renameSync(COMMANDS_FILE, aside);
+        console.error(`[store] task-commands.json is not an object; kept as ${path.basename(aside)}`);
+        commandsKey = '';
+      } else {
+        commands = parsedCmd as Record<string, unknown[]>;
+        commandsKey = listsKey(commands);
+      }
+    }
+  }
   return fromDisk(list as (Task & { commandsRef?: string })[], commands);
 }
 
 // A failed write (disk full, ENOSPC) must never stop the service: a crash ends every running session and the
 // taskdesk tool call in flight (a report_done card is lost). Tasks and events stay in memory; writes retry.
 let tasksDirty = false;
-/** The set of lists task-commands.json has (listsKey), so it is written only when that changes. */
-let commandsKey: string | null = null;
 /** tasks.json one task at a time (taskfile.ts): a write stringifies only the tasks changed since the last one. */
 const missed = new Set<string>();
 const taskFile = new TaskFileCache<Task>(60, (id) => {
@@ -393,7 +440,13 @@ const taskFile = new TaskFileCache<Task>(60, (id) => {
 });
 function writeAtomic(file: string, text: string | Buffer) {
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, text);
+  const fd = fs.openSync(tmp, 'w');
+  try {
+    fs.writeFileSync(fd, text);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmp, file);
 }
 const unwritten = new Map<string, string>();
