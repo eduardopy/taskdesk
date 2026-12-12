@@ -39,3 +39,15 @@ test('applySnippets: a cue inside a sentence, longest first, whole words only', 
   assert.equal(applySnippets('Schick es an meine Adressen', s).text, 'Schick es an meine Adressen');
   assert.deepEqual(applySnippets('nichts davon', s), { text: 'nichts davon', used: [] });
 });
+
+test('applySnippets: a cue inside another snippet\'s text is left alone; several cues in one text all go', () => {
+  const s = [
+    { cue: 'my email', text: 'alice@example.com' },
+    { cue: 'example', text: 'Example Inc' },
+  ];
+  assert.deepEqual(applySnippets('send to my email', s), { text: 'send to alice@example.com', used: ['my email'] });
+  assert.deepEqual(applySnippets('example wants my email', s), { text: 'Example Inc wants alice@example.com', used: ['my email', 'example'] });
+  assert.deepEqual(applySnippets('example and example', s), { text: 'Example Inc and Example Inc', used: ['example'] });
+  // Snippet text with $-patterns is inserted as written.
+  assert.equal(applySnippets('price my price', [{ cue: 'my price', text: '$& $1' }]).text, 'price $& $1');
+});

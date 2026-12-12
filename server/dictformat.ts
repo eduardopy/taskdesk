@@ -42,25 +42,25 @@ export function spokenMarks(text: string): string {
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const cueBody = (cue: string) => cue.trim().split(/[\s-]+/).filter(Boolean).map(esc).join('[\\s-]*');
 /** A cue as a pattern: case and the space or hyphen between its words do not matter, nor marks around it. */
-function cuePattern(cue: string, whole: boolean) {
-  const words = cue.trim().split(/[\s-]+/).filter(Boolean).map(esc);
-  const body = words.join('[\\s-]*');
-  return whole ? new RegExp(`^[\\s,.!?:;"„“]*${body}[\\s,.!?:;"„“]*$`, 'iu') : new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])[.!]?`, 'giu');
+function cuePattern(cue: string) {
+  return new RegExp(`^[\\s,.!?:;"„“]*${cueBody(cue)}[\\s,.!?:;"„“]*$`, 'iu');
 }
 
 /** Snippets: a dictation that is only a cue becomes its text; a cue inside a sentence is replaced where it stands.
- *  Longer cues first, so "mein Kalenderlink lang" wins over "mein Kalenderlink". */
+ *  Longer cues first, so "mein Kalenderlink lang" wins over "mein Kalenderlink". All cues are replaced in one pass over
+ *  the dictated text: a cue that shows up inside another snippet's text is left alone. */
 export function applySnippets(text: string, snippets: { cue: string; text: string }[]): { text: string; used: string[] } {
   const list = [...snippets].filter((s) => s.cue.trim().length >= 2).sort((a, b) => b.cue.length - a.cue.length);
-  for (const s of list) if (cuePattern(s.cue, true).test(text)) return { text: s.text, used: [s.cue] };
-  let out = text;
-  const used: string[] = [];
-  for (const s of list) {
-    const re = cuePattern(s.cue, false);
-    if (!re.test(out)) continue;
-    used.push(s.cue);
-    out = out.replace(cuePattern(s.cue, false), () => s.text);
-  }
-  return { text: out, used };
+  for (const s of list) if (cuePattern(s.cue).test(text)) return { text: s.text, used: [s.cue] };
+  if (!list.length) return { text, used: [] };
+  const any = new RegExp(`(?<![\\p{L}\\p{N}])(?:${list.map((s) => `(${cueBody(s.cue)})`).join('|')})(?![\\p{L}\\p{N}])[.!]?`, 'giu');
+  const used = new Set<string>();
+  const out = text.replace(any, (...m: unknown[]) => {
+    const i = list.findIndex((_, k) => m[k + 1] !== undefined);
+    used.add(list[i].cue);
+    return list[i].text;
+  });
+  return { text: out, used: list.map((s) => s.cue).filter((c) => used.has(c)) };
 }
