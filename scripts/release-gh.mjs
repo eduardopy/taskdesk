@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import {
   betaVersion, buildTags, changelogSection, ciState, compareVersions, hoursSince, isGreen, newestBeta, newestStable, nextBetaNumber,
   mobilePlatforms, releasePlatformChoice, phoneBuildsFromNotes, chromeChoice, newestChromeTag,
-  desktopProblem, marketingVersionOf, notesFromCommits, parseReleaseBranch, thanksLines, versionGap, versionLabel, parseVersion, pickBuild, nightlyCi, pickNightly, pickStableBeta, releaseTags, retagAfterStable, unreleasedEntries,
+  desktopProblem, marketingVersionOf, notesFromCommits, parseReleaseBranch, thanksLines, versionGap, versionLabel, parseVersion, pickBuild, nightlyCi, pickNightly, pickStableBeta, releaseTags, retagAfterStable, trunkTags, unreleasedEntries,
 } from './release-lib.mjs'
 
 export const REPO = process.env.GITHUB_REPOSITORY || 'taskdeskdev/taskdesk'
@@ -230,9 +230,10 @@ export const filesBetween = (base, head) => base ? (gh(`repos/${REPO}/compare/${
 export async function planNightly({ releaseToken = true } = {}) {
   const tags = allTags()
   const names = tags.map((t) => t.name)
-  const last = newestBeta(names)
-  const lastSha = last ? tags.find((t) => t.name === last.tag).sha : newestStableSha(tags, names)
   const head = commitOf(BRANCH)
+  // A hotfix's beta (release/X.Y, an older minor) is not on the trunk: the night starts from the trunk's own last beta.
+  const last = newestBeta(trunkTags(names, pkgVersionAt(head.sha)))
+  const lastSha = last ? tags.find((t) => t.name === last.tag).sha : newestStableSha(tags, names)
   const skip = (reason) => ({ to: 'beta', skip: reason, since: last?.tag ?? null })
   const commits = []
   for (const c of branchCommits(100)) {
@@ -312,7 +313,7 @@ export async function planBeta({ commit, branch, olderDesktop = false, platforms
   const scopeStable = rb ? newestStable(scopeNames) : null
   const last = rb
     ? newestBeta(scopeNames.filter((n) => !scopeStable || compareVersions(n, scopeStable.tag) > 0))
-    : newestBeta(scopeNames)
+    : newestBeta(trunkTags(scopeNames, pkgVersionAt(target.sha)))
   const lastSha = last ? tags.find((t) => t.name === last.tag).sha : null
   const previousNotes = releaseNotes(last?.tag ?? scopeStable?.tag)
   if (lastSha === target.sha && (!phones.length || releasePlatformChoice(previousNotes) === platforms)) {
@@ -378,11 +379,13 @@ export async function planStable({ commit, branch, olderDesktop = false } = {}) 
     const stable = newestStable(names)
     const head = rb ? commitOf(ref) : null
     if (rb && !head) throw new Error(`No branch ${ref}.`)
+    // From master: a hotfix's beta (release/X.Y, an older minor) is not on master and never its stable.
+    const trunk = rb ? null : new Set(trunkTags(names, pkgVersionAt(commitOf(ref).sha)))
     const betas = releaseTags(names)
       .filter((t) => {
         if (t.beta === null) return false
         if (stable && compareVersions(t.version, stable.version) <= 0) return false
-        if (!rb) return true
+        if (!rb) return trunk.has(t.tag)
         const v = parseVersion(t.version)
         if (v.major !== rb.major || v.minor !== rb.minor) return false
         return contains(tags.find((x) => x.name === t.tag).sha, head.sha)

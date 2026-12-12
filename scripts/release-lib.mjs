@@ -49,6 +49,20 @@ export const newestStable = (tags) => releaseTags(tags).find((t) => t.beta === n
 export const newestBeta = (tags) => releaseTags(tags).find((t) => t.beta !== null) ?? null
 
 /**
+ * The release tags of the trunk whose package.json says `version`: a beta or stable of an older minor (0.4.1-beta.1
+ * once master is on 0.5.0) was made on its release/X.Y hotfix branch and is not on the trunk, so it is never the
+ * trunk's last beta (planBeta's "older than the last beta" check, planNightly's start). Other tags pass unchanged.
+ */
+export function trunkTags(tags, version) {
+  const cur = parseVersion(version)
+  if (!cur) return tags
+  return tags.filter((t) => {
+    const v = /^v/.test(t) ? parseVersion(t) : null
+    return !v || v.major > cur.major || (v.major === cur.major && v.minor >= cur.minor)
+  })
+}
+
+/**
  * Why package.json's version may not get a beta, or null when it may: it must be newer than the newest stable release
  * (a beta sorts after the stable the installs have, and every build of the commit shows package.json's version, so the
  * tag can never name another one). After a stable vX.Y.Z, package.json moves on only with the version bump pull request

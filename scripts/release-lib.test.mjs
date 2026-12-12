@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   androidBuildOf, betaVersion, buildTags, desktopBuildOf, ciState, compareVersions, iosBuildOf, isGreen, newestBeta, newestStable,
   nextBetaNumber, nextMinor, nextPatch, parseVersion, pickBuild, playBuildFor, releaseChangelog, setPackageVersion, statusText, unreleasedEntries,
-  marketingVersionOf, setMarketingVersion, versionLabel, versionGap, buildsLine, thanksLines,
+  marketingVersionOf, setMarketingVersion, versionLabel, versionGap, buildsLine, thanksLines, trunkTags,
 } from './release-lib.mjs'
 import { readFileSync } from 'node:fs'
 
@@ -321,4 +321,12 @@ test('Chrome extension: the store state as the steps read it', async () => {
   assert.deepEqual(s.submitted, { version: '1.2.0', state: 'STAGED' })
   assert.equal(storeState({ publishedItemRevisionStatus: { state: 'PUBLISHED_TO_TESTERS', distributionChannels: [{ crxVersion: '1.0.0' }] } }).published, null)
   assert.equal(storeState({}).submitted, null)
+})
+
+test('trunkTags: a hotfix tag of an older minor is not the trunk\'s; same or newer minors and other tags stay', () => {
+  const tags = ['v0.4.0', 'v0.4.1-beta.1', 'v0.4.1', 'v0.5.0-beta.1', 'v1.0.0-beta.1', 'desktop-v0.4.130', 'ios-b2100']
+  assert.deepEqual(trunkTags(tags, '0.5.0'), ['v0.5.0-beta.1', 'v1.0.0-beta.1', 'desktop-v0.4.130', 'ios-b2100'])
+  assert.equal(newestBeta(trunkTags(tags, '0.5.0')).tag, 'v1.0.0-beta.1')
+  assert.deepEqual(trunkTags(tags, '0.4.0'), tags)
+  assert.deepEqual(trunkTags(tags, undefined), tags)
 })
