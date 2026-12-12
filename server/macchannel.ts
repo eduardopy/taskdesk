@@ -571,7 +571,14 @@ export const setGuardHello = (fn: GuardHello) => void (guardHello = fn);
 
 /** The upgrade to /macchannel (index.ts). */
 export async function handleMacUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer, ctx: Ctx) {
+  // identify() takes a moment (tailscale whois): a computer that gave up meanwhile has closed the socket, and a write
+  // to it then fails with EPIPE. Without a listener that error ended the whole service.
+  socket.on('error', () => {});
   const who = await identify(req, ctx).catch((e) => (e as Error).message);
+  if (socket.destroyed || !socket.writable) {
+    socket.destroy();
+    return;
+  }
   if (typeof who === 'string') {
     console.log(`[mac] refused a connection: ${who}`);
     socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
