@@ -12,7 +12,7 @@ import { builtinSecret } from '../lib/googleclient.mjs'
 import { checkSecret, hasCheck } from '../lib/secretcheck.mjs'
 import { COMPUTER_PARTS, computerBundle, exportTo, importBundle, importFromComputer, useLocal, useServer } from '../lib/export.mjs'
 import { TOKEN_NAME, checkConnector, ensureToken, loginState, finishLogin, gatewayConfig, gatewayPort, isOpen, loadLogins, login as gatewayLogin, ownPerson, serveWhenReady, startLogin } from '../lib/gateway.mjs'
-import { LOG, agentStatus, watchStatus, availableProfiles, loadConfig, needs, setup, strictMode, strictState } from '../lib/setup.mjs'
+import { LOG, WATCH_LOG, agentStatus, watchStatus, availableProfiles, loadConfig, needs, setup, strictMode, strictState } from '../lib/setup.mjs'
 import { applyStrict, strictSeenAt } from '../lib/strict.mjs'
 import { focusState } from '../lib/focus.mjs'
 import { awakeState, recheckAwake } from '../lib/awake.mjs'
@@ -933,7 +933,7 @@ async function doctor() {
   console.log(`Coordinator: ${cs === 'on' ? `on, skill subagents, status page ${pageUrl()}, state ${tilde(stateDir())}${style() === 'ste' ? ', ASD-STE100' : ''}` : cs === 'partly' ? 'partly set up (taskdesk setup --coordinator)' : 'off (taskdesk setup --coordinator)'}`)
   console.log(`Partner:   ${partnerLine()}`)
   console.log(`Sync job:  ${agentStatus()} (log ${LOG.replace(HOME, '~')})`)
-  console.log(`Watcher:   ${watchStatus()} (log ~/Library/Logs/taskdesk-watch.log)`)
+  console.log(`Watcher:   ${watchStatus()} (log ${WATCH_LOG.replace(HOME, '~')})`)
   const saved = await accounts.list()
   console.log(`Terminal:  ${saved.find(a => a.active)?.email ?? (await accounts.current())?.email ?? 'not logged in'}; ${saved.length} saved login(s)`)
   try {
