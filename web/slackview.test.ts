@@ -123,3 +123,29 @@ test("compose: mention query, match, insert, Slack's form, wrap", async () => {
   assert.equal(hasMarkup("plain words"), false);
   assert.equal(hasMarkup("a *b*"), true);
 });
+
+test("inline: link labels and text entities unescape once without re-parsing angle brackets", () => {
+  assert.deepEqual(inline("<https://docs.example.com|Array&lt;string&gt;>"), [
+    { k: "link", href: "https://docs.example.com", kids: [{ k: "text", text: "Array<string>" }] },
+  ]);
+  assert.deepEqual(inline("<https://example.com|use &lt;@U1&gt;>"), [
+    { k: "link", href: "https://example.com", kids: [{ k: "text", text: "use <@U1>" }] },
+  ]);
+  assert.deepEqual(inline("<https://example.com|a &amp;lt; b>"), [
+    { k: "link", href: "https://example.com", kids: [{ k: "text", text: "a &lt; b" }] },
+  ]);
+  assert.deepEqual(inline("<!date^123^{date}|a &amp;lt; b>"), [
+    { k: "text", text: "a &lt; b" },
+  ]);
+  assert.deepEqual(inline("<https://example.com|*bold* &amp; _it_>"), [
+    {
+      k: "link",
+      href: "https://example.com",
+      kids: [
+        { k: "b", kids: [{ k: "text", text: "bold" }] },
+        { k: "text", text: " & " },
+        { k: "i", kids: [{ k: "text", text: "it" }] },
+      ],
+    },
+  ]);
+});
