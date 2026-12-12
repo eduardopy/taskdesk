@@ -11,7 +11,7 @@ export type Inline =
   | { k: "user"; id: string; label?: string }
   | { k: "channel"; id: string; name?: string }
   | { k: "special"; label: string }
-  | { k: "emoji"; name: string; skin?: number };
+  | { k: "emoji"; name: string; skin?: number; /** as written, shown when no emoji has the name */ text: string };
 export type Block = { k: "p"; kids: Inline[] } | { k: "pre"; text: string } | { k: "quote"; kids: Block[] };
 
 const unescape = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -71,7 +71,7 @@ export function inline(text: string, escaped = true): Inline[] {
       if (e.k === "text") push(e.text);
       else out.push(e);
     } else if (k === "code") out.push({ k: "code", text: codeText(m[1]) });
-    else if (k === "emoji") out.push({ k: "emoji", name: m[1].toLowerCase(), ...(m[2] ? { skin: Number(m[2]) } : {}) });
+    else if (k === "emoji") out.push({ k: "emoji", name: m[1].toLowerCase(), ...(m[2] ? { skin: Number(m[2]) } : {}), text: m[0] });
     else out.push({ k: k as "b" | "i" | "s", kids: inline(m[1], escaped) });
     rest = rest.slice(m.index + m[0].length);
   }
