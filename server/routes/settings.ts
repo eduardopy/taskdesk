@@ -73,6 +73,7 @@ export function register(router: Router) {
     }
     if (parts[1] === 'settings') {
       const timeZoneReport = parts.length === 3 && parts[2] === 'time-zone';
+      if (parts.length > 2 && !timeZoneReport) return false;
       if (timeZoneReport && method !== 'POST') return false;
       if (method === 'GET') return json(res, 200, getSettings());
       if (method === 'POST') {

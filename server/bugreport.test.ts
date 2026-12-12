@@ -156,3 +156,23 @@ test('githubReportPrompt: the repo, the guide, the masked report, a card before 
   assert.equal(br.reportRepo({}), 'taskdeskdev/taskdesk');
   assert.equal(br.reportRepo({ TASKDESK_REPORT_REPO: 'me/fork' }), 'me/fork');
 });
+
+test('POST /api/settings/bug-offers reaches the reports route and toggles bugOffers', async () => {
+  const { callApi } = await import('./tools.ts');
+  const { LOCAL_CTX } = await import('./ctx.ts');
+  const off = await callApi(LOCAL_CTX, 'POST', '/api/settings/bug-offers', { on: false });
+  assert.equal(off.status, 200);
+  assert.deepEqual(off.body, { on: false });
+  assert.equal(getSettings(null).bugOffers, false);
+
+  const on = await callApi(LOCAL_CTX, 'POST', '/api/settings/bug-offers', { on: true });
+  assert.equal(on.status, 200);
+  assert.deepEqual(on.body, { on: true });
+  assert.equal(getSettings(null).bugOffers, true);
+
+  const bad = await callApi(LOCAL_CTX, 'POST', '/api/settings/bug-offers', { on: 'no' });
+  assert.equal(bad.status, 400);
+
+  const byAgent = await callApi({ ...LOCAL_CTX, via: 'task-1' }, 'POST', '/api/settings/bug-offers', { on: false });
+  assert.equal(byAgent.status, 403);
+});
