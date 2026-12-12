@@ -1777,6 +1777,22 @@ label.set-row { cursor: pointer; }
 .electron .wdg-full-head > *,
 .electron .browser-pane .bp-bar > * { -webkit-app-region: no-drag; }
 
+/* Narrow Mac app window (< 700px) uses the phone layout without .frame-nav; keep room for the window buttons. */
+@media (max-width: 700px) {
+  .electron.mac-app .phone .phone-head,
+  .electron.mac-app .phone .chat-head,
+  .electron.mac-app .phone .phone-new-head,
+  .electron.mac-app .phone .page-top,
+  .electron.mac-app .phone .issues-pg .is-top,
+  .electron.mac-app .phone .ib-head,
+  .electron.mac-app .phone .ib-thread-head,
+  .electron.mac-app .phone .preview-head { padding-left: var(--mac-buttons); -webkit-app-region: drag; }
+  .electron.mac-app .phone .phone-head > *,
+  .electron.mac-app .phone .phone-new-head > *,
+  .electron.mac-app .phone .issues-pg .is-top > * { -webkit-app-region: no-drag; }
+  .electron.mac-app .phone .bots-board-head { margin-top: 28px; }
+}
+
 /* A past question card, folded: the question in one line, below it what the person picked (and their note) or wrote. */
 .card.ask.folded, .card.done.folded { padding: 10px 14px; gap: 6px; margin-bottom: 8px; }
 .fold-head, .fold-toggle { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 0; text-align: left; color: var(--ink-muted); cursor: pointer; font: inherit; }
