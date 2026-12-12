@@ -76,6 +76,26 @@ if ($Starter) {
   if (-not (Test-Path $mark)) { throw 'The setup over the installed app installed it anew' }
   Remove-Item $mark
   Write-Host 'ok: setup over the installed version changes nothing'
+
+  # 1c. Uninstalled through Windows (Settings > Apps runs Update.exe --uninstall), with files left behind: the setup
+  # installs anew instead of starting a Taskdesk that is no longer there (it ended without a word, #1848).
+  $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\taskdesk'
+  if (-not (Test-Path $entry)) { throw 'No uninstall entry after the install' }
+  Start-Process -FilePath (Join-Path $root 'Update.exe') -ArgumentList '--uninstall' -Wait
+  Wait-For 'uninstall entry gone' { -not (Test-Path $entry) }
+  # The uninstall removes the whole install folder once Update.exe has ended (uninstallCleanup in electron/updater.cjs);
+  # the settings in %APPDATA%\Taskdesk stay.
+  Wait-For 'install folder gone after the uninstall' { -not (Test-Path $root) } 60
+  # What an uninstall of an older app left behind: Update.exe and an app folder with Taskdesk.exe.
+  $left = Join-Path $root "app-$VersionA"
+  New-Item -ItemType Directory -Force -Path $left | Out-Null
+  Set-Content -Path (Join-Path $left 'Taskdesk.exe') -Value 'left over'
+  Set-Content -Path (Join-Path $root 'Update.exe') -Value 'left over'
+  $re = Start-Process -FilePath $setupA -ArgumentList '--silent' -PassThru -Wait
+  if ($re.ExitCode -ne 0) { throw "The setup after an uninstall ended with $($re.ExitCode)" }
+  Wait-For 'installed again after an uninstall' { (Test-Path $entry) -and ((Get-Item (Join-Path $left 'Taskdesk.exe')).Length -gt 1MB) }
+  Wait-For 'Start menu shortcut again' { Get-ChildItem -Path $programs -Recurse -Filter 'Taskdesk*.lnk' -ErrorAction SilentlyContinue }
+  Check-Shortcut 'installed again'
 }
 
 # 2. The installed exe carries our icon and version (rcedit), not Electron's.

@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { wantsUpdateNow, squirrelEvent, pickRelease, newer, downloadedBytes, updateExe, windowsIdentity, SQUIRREL_ID } = require('./updater.cjs');
+const { uninstallCleanup, wantsUpdateNow, squirrelEvent, pickRelease, newer, downloadedBytes, updateExe, windowsIdentity, SQUIRREL_ID } = require('./updater.cjs');
 
 test('squirrelEvent reads the installer’s start arguments', () => {
   assert.equal(squirrelEvent(['Taskdesk.exe', '--squirrel-install', '0.1.5']), 'install');
@@ -497,4 +497,23 @@ test('wantsUpdateNow: TaskdeskSetup.exe over an installed app passes --update-no
   assert.equal(wantsUpdateNow(['Taskdesk.exe', '--update-now']), true);
   assert.equal(wantsUpdateNow(['Taskdesk.exe', '--squirrel-install', '1.0.0']), false);
   assert.equal(wantsUpdateNow(undefined), false);
+});
+
+test('uninstallCleanup: removes only Squirrel\'s taskdesk folder, after its Update.exe ended; settings stay', () => {
+  const exe = path.join('C:', 'Users', 'a', 'AppData', 'Local', 'taskdesk', 'app-1.0.0', 'Taskdesk.exe');
+  const c = uninstallCleanup(exe, () => true);
+  assert.equal(c.root, path.dirname(updateExe(exe)));
+  assert.equal(path.basename(c.root), 'taskdesk');
+  assert.equal(c.file, 'powershell.exe');
+  const script = c.args.at(-1);
+  assert.match(script, /Get-Process -Name Update/);
+  assert.match(script, /Remove-Item -LiteralPath \$r -Recurse -Force/);
+  assert.ok(script.includes(`$r = '${c.root}'`));
+  assert.doesNotMatch(script, /Roaming|\$env:APPDATA/i); // the settings folder is never named
+  // not Squirrel's folder, or no Update.exe there: nothing
+  assert.equal(uninstallCleanup(path.join('C:', 'Program Files', 'Other', 'app-1.0.0', 'Taskdesk.exe'), () => true), null);
+  assert.equal(uninstallCleanup(exe, () => false), null);
+  // a quote in the path cannot end the PowerShell string
+  const odd = path.join('C:', "O'Neil", 'taskdesk', 'app-1.0.0', 'Taskdesk.exe');
+  assert.ok(uninstallCleanup(odd, () => true).args.at(-1).includes("O''Neil"));
 });
