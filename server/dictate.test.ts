@@ -42,6 +42,20 @@ test('speechSeconds counts the loud part only', () => {
   assert.equal(hasSpeech(wav(1)), true);
   // Not a 16-bit WAV: unknown, counts as speech.
   assert.equal(speechSeconds(Buffer.from('RIFF....WAVE')), null);
+  assert.equal(speechSeconds(Buffer.from('OggS\x00\x02\x00\x00\x00\x00\x00\x00fmt \x10\x00\x00\x00')), null);
+
+  // Malformed fmt chunk: 0 channels (previously infinite loop), 0 sample rate, or truncated fmt (previously RangeError).
+  const zeroChannels = wav(0.5);
+  zeroChannels.writeUInt16LE(0, 22);
+  assert.equal(speechSeconds(zeroChannels), null);
+  assert.equal(hasSpeech(zeroChannels), true);
+
+  const zeroRate = wav(0.5);
+  zeroRate.writeUInt32LE(0, 24);
+  assert.equal(speechSeconds(zeroRate), null);
+
+  const truncatedFmt = wav(0.5).subarray(0, 28);
+  assert.equal(speechSeconds(truncatedFmt), null);
 });
 
 test('looksCut: far too few words for the speech', () => {

@@ -185,6 +185,7 @@ export function dictationStatus(person?: string | null) {
 
 /** Seconds of speech in a 16-bit PCM WAV: its 30 ms frames louder than -42 dBFS. null: a format this cannot read. */
 export function speechSeconds(wav: Buffer): number | null {
+  if (wav.length < 12 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') return null;
   let i = 12;
   let rate = 16000;
   let bits = 16;
@@ -193,11 +194,13 @@ export function speechSeconds(wav: Buffer): number | null {
     const id = wav.toString('ascii', i, i + 4);
     const size = wav.readUInt32LE(i + 4);
     if (id === 'fmt ') {
+      if (size < 16 || i + 24 > wav.length) return null;
       channels = wav.readUInt16LE(i + 10);
       rate = wav.readUInt32LE(i + 12);
       bits = wav.readUInt16LE(i + 22);
+      if (channels < 1 || rate < 1) return null;
     } else if (id === 'data') {
-      if (bits !== 16) return null;
+      if (bits !== 16 || channels < 1 || rate < 1) return null;
       const start = i + 8;
       // A header written before the end (size 0 or too big): the rest of the file is the audio.
       const end = size > 0 && start + size <= wav.length ? start + size : wav.length;
