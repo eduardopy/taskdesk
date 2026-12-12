@@ -429,12 +429,16 @@ class Local {
     const p = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'ignore'], cwd: os.homedir(), env: this.env })
     this.proc = p
     readline.createInterface({ input: p.stdout }).on('line', line => this.onLine(line))
-    p.on('exit', () => {
-      for (const { reject } of this.pending.values()) reject(new Error(`${this.name} stopped`))
+    const ended = err => {
+      for (const { reject } of this.pending.values()) reject(err)
       this.pending.clear()
       if (this.proc === p) (this.proc = null), (this.ready = null)
-    })
-    p.on('error', () => {})
+    }
+    p.on('exit', () => ended(new Error(`${this.name} stopped`)))
+    // A command that does not start (ENOENT, EACCES) emits 'error' and never 'exit': fail its calls at once.
+    p.on('error', err => ended(new Error(`${this.name} did not start: ${err.message}`)))
+    // A server that exits before it reads its input: the next write gets EPIPE. Unhandled, that ends the gateway.
+    p.stdin.on('error', () => {})
     this.ready = (async () => {
       const init = await this.call('initialize', { protocolVersion: PROTOCOL, capabilities: { roots: { listChanged: false } }, clientInfo: { name: 'taskdesk-gateway', version: '1' } }, 120_000)
       this.write({ jsonrpc: '2.0', method: 'notifications/initialized' })
@@ -455,7 +459,8 @@ class Local {
     this.timer.unref?.()
   }
   write(m) {
-    this.proc?.stdin.write(`${JSON.stringify(m)}\n`)
+    const stdin = this.proc?.stdin
+    if (stdin && !stdin.destroyed && stdin.writable) stdin.write(`${JSON.stringify(m)}\n`)
   }
   call(method, params, ms = CALL_MS) {
     const id = `g${++this.seq}`

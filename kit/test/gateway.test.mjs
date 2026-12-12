@@ -680,3 +680,30 @@ test('ensureToken: a server set up without a Mac makes its own gateway key, once
   let stored = null
   assert.equal(gw.ensureToken({ get: () => stored, set: () => (stored = 'the-other-writers'), person: 'alice' }), 'the-other-writers')
 })
+
+test('a stdio connector that does not start or exits at once: the call fails fast and the gateway keeps running', async () => {
+  const dispatch = path.join(root, 'dispatch.sh')
+  // `<runCommand> <name>`: "gone" execs a binary that is not there, "quits" exits before reading, "ok" is the fake server.
+  fs.writeFileSync(dispatch, `#!/bin/sh\ncase "$1" in\n  gone) exec ${JSON.stringify(path.join(root, 'no-such-binary'))} ;;\n  quits) exit 3 ;;\n  *) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeServer)} ;;\nesac\n`, { mode: 0o755 })
+  const { g, u } = await start({ gone: { type: 'stdio', command: 'x' }, quits: { type: 'stdio', command: 'x' }, ok: { type: 'stdio', command: 'x' } }, {
+    runCommand: () => [dispatch],
+  })
+  const notThere = { gone: { type: 'stdio', command: 'x' } }
+  const missing = await start(notThere, { runCommand: () => [path.join(root, 'no-such-binary')] })
+  try {
+    const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'c', version: '1' } } }
+    const t0 = Date.now()
+    const gone = await (await post(`${missing.u}/mcp/gone`, init)).json()
+    assert.ok(Date.now() - t0 < 10_000, 'a spawn error fails the call at once, not after the 120 s initialize timeout')
+    assert.match(gone.error?.message ?? '', /did not start|stopped/, JSON.stringify(gone))
+    await post(`${u}/mcp/gone`, init)
+    await post(`${u}/mcp/quits`, init)
+    // Give an EPIPE on the dead child's stdin a moment to surface.
+    await new Promise(r => setTimeout(r, 200)) // allow: negative check that a late EPIPE does not end the gateway
+    const ok = await (await post(`${u}/mcp/ok`, init)).json()
+    assert.equal(ok.result.serverInfo.name, 'fake', 'the gateway still serves its other connectors')
+  } finally {
+    await g.close()
+    await missing.g.close()
+  }
+})
