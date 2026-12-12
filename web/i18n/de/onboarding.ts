@@ -788,6 +788,8 @@ export const DE_ONBOARDING: Record<string, string> = {
   "No sessions found from the last 90 days.": "Keine Sitzungen aus den letzten 90 Tagen gefunden.",
   "Sessions on your own computer show here once it is paired and online.": "Sitzungen auf deinem eigenen Computer erscheinen hier, sobald er gekoppelt und online ist.",
   "Which sessions to bring in": "Welche Sitzungen übernommen werden",
+  "yesterday": "gestern",
+  "{list} and {last}": "{list} und {last}",
   "Pick which sessions to bring in": "Auswählen, welche Sitzungen übernommen werden",
   "Skip for now, bring them in later from Settings": "Jetzt überspringen, später in den Einstellungen übernehmen",
   "Back to the choice (esc)": "Zurück zur Auswahl (esc)",
