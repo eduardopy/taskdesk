@@ -115,7 +115,7 @@ export async function prepareMacFolder(person: string | null, taskId: string, se
 const FORWARD = /^(ANTHROPIC_MODEL|CLAUDE_CODE_(?!OAUTH_TOKEN$)[A-Z_]+|CLAUDE_AGENT_SDK_VERSION|CLAUDE_AUTOCOMPACT_PCT_OVERRIDE|MAX_THINKING_TOKENS|TASKDESK_SESSION|TASKDESK_TASK|TASKDESK_BOT_LEVEL)$/;
 
 /** spawnClaudeCodeProcess for the SDK: the session runs on the Mac, its stdin/stdout come over the channel. */
-export function macSpawner(person: string | null, taskId: string, cwd: string, token: string | null, apiKey: string | null = null) {
+export function macSpawner(person: string | null, taskId: string, cwd: string, token: string | null, apiKey: string | null = null, onStderr?: (d: string) => void) {
   return (o: SpawnOptions): SpawnedProcess => {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(o.env)) if (v != null && FORWARD.test(k)) env[k] = String(v);
@@ -126,6 +126,8 @@ export function macSpawner(person: string | null, taskId: string, cwd: string, t
     // The SDK reads stdout only: stderr must be read too (else it piles up here).
     p.stderr.on('data', (d: Buffer) => {
       const t = d.toString();
+      // The SDK keeps no stderr of a process it did not spawn: the turn adds it to a bare exit (stderrtail.ts).
+      onStderr?.(t);
       if (/error/i.test(t)) console.error(`[${taskId}@my-mac] ${t.trim().slice(0, 500)}`);
     });
     if (o.signal) {
