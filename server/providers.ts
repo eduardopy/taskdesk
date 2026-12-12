@@ -949,7 +949,7 @@ export function claudeEnv(p: Provider, model: string, person?: string | null): R
   const info = KINDS[p.kind];
   const url = p.baseUrl || info.baseUrl;
   if (!url) throw new Error(`${p.name} has no address. Remove it and add it again (⇧A).`);
-  if (!model) throw new Error(`No model chosen for ${p.name}. Pick one: ⌘K → Change the model of this task.`);
+  if (!model) throw new Error(`No model chosen for ${p.name}. Pick one: ⌘⇧M (⌘K → Model…).`);
   if (needsKey(p) && !readSharedKeyFor(p, person).key)
     throw new Error(perPerson() ? `Your key ${p.key} for ${p.name} is not set. Add it: ⇧A → ${p.name} → Enter key.` : caps.keychain ? `The key ${p.key} for ${p.name} is not in the key store. Add it: ⇧A → ${p.name} → Enter key.` : `The key ${p.key} for ${p.name} is not set: add TASKDESK_SECRET_${p.key} to /etc/taskdesk/env and restart the service.`);
   return {

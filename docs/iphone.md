@@ -90,7 +90,7 @@ builds the app uses their own key.
 
 Without push the app still works fully: Settings › Notifications says why there is none ("Not in this build", or
 "Taskdesk cannot reach this phone"), and every question, approval and done card waits in the app until you open it.
-The web UI and the Mac app can notify you too (⌘K → "Notifications in this browser").
+The web UI and the Mac app can notify you too (⌘K → "Browser notifications: on").
 
 ## Optional parts
 
