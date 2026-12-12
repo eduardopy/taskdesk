@@ -187,6 +187,15 @@ final class Store: ObservableObject {
 
     private var timer: Timer?
     private var network: NSObjectProtocol?
+    /// The push stream (LiveStream.swift): while it is connected the server says when the list changed, and the 4-second
+    /// poll loads only every `listFallback` seconds.
+    private let stream = LiveStream()
+    /// The push stream is connected: the polls of the list and the open chat run only as a fallback.
+    var streaming: Bool { stream.connected }
+    nonisolated static let listFallback: TimeInterval = 30
+    /// When the last whole load (the list with the to-dos, issues and Bots) came in: the stream's `tasks` loads only the
+    /// list, so while it is connected the poll loads the whole every `listFallback` seconds.
+    private var fullAt: Date?
     private var reportedTimeZone: (pairing: Pairing, id: String)?
     private var reportingTimeZone = false
 
@@ -219,10 +228,11 @@ final class Store: ObservableObject {
     func pair(_ p: Pairing) {
         p.save()
         pairing = p
-        server = []; local = [:]; tasks = []; resetList(); listAt = nil; ListCache.clear()
+        server = []; local = [:]; tasks = []; resetList(); listAt = nil; fullAt = nil; ListCache.clear()
         me = nil; people = [:]
         loaded = false
         fetched = false
+        if timer != nil { stream.restart(api) }
         Task { await loadMe(); await refresh(); if !p.isDemo { await Push.shared.send() } }
     }
 
@@ -237,7 +247,8 @@ final class Store: ObservableObject {
         Pairing.clear(after: told)
         PwShared.clear()  // the vaults as last seen, waiting saves and the extension's server go with the pairing
         pairing = nil
-        server = []; local = [:]; tasks = []; resetList(); listAt = nil; ListCache.clear()
+        stream.stop()
+        server = []; local = [:]; tasks = []; resetList(); listAt = nil; fullAt = nil; ListCache.clear()
         me = nil; people = [:]
     }
 
@@ -310,8 +321,18 @@ final class Store: ObservableObject {
         badgeDue = true
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.refresh() }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // A stream that waited out a pause (an older server, replaced by another phone) starts again.
+                self.stream.start(self.api)
+                // The stream says when the list changed: the poll only catches what it might have missed, and brings
+                // the to-dos, issues and Bots, which the stream's list loads leave out.
+                if self.streaming, let at = self.fullAt, Date().timeIntervalSince(at) < Store.listFallback { return }
+                await self.refresh()
+            }
         }
+        stream.onList = { [weak self] in Task { @MainActor in await self?.refresh(full: false) } }
+        stream.start(api, front: true)
         if !quick {
             // Tailscale: connections kept alive from before may be dead now. The Taskdesk network needs no reset (its
             // connections go to the node on 127.0.0.1); cancelling them only turned requests under way into errors.
@@ -343,6 +364,7 @@ final class Store: ObservableObject {
     func stop() {
         timer?.invalidate()
         timer = nil
+        stream.stop()
     }
 
     /// A stay in the background shorter than this counts as a quick look at another app (`start(quick:)`).
@@ -361,6 +383,8 @@ final class Store: ObservableObject {
     /// The phone changed networks (MeshNet.changed): load the list at once and a few times more while the new path
     /// forms, so "offline" and an old list go away within a second or two of the network, not at the next poll.
     private func afterNetworkChange() async {
+        // The stream's connection may be on the old network: a new one at once.
+        if timer != nil { stream.restart(api) }
         for wait in [0.3, 1, 1.5, 2, 3] {
             try? await Task.sleep(for: .seconds(wait))
             guard timer != nil else { return }
@@ -381,17 +405,24 @@ final class Store: ObservableObject {
 
     private var inFlight = false
     private var again = false
+    private var againFull = false
 
     /// Loads the list. Only one request at a time, so slow requests do not pile up; a call while one runs
     /// (after an action) loads once more when it is done, so the result of the action always shows.
+    /// `full: false` (the push stream's `tasks`): only the list, not the to-dos, issues and Bots.
     @discardableResult
-    func refresh() async -> Bool {
+    func refresh(full: Bool = true) async -> Bool {
         guard let api else { return false }
-        if inFlight { again = true; return false }
+        if inFlight { again = true; if full { againFull = true }; return false }
         inFlight = true
         defer {
             inFlight = false
-            if again { again = false; Task { await refresh() } }
+            if again {
+                let f = againFull
+                again = false
+                againFull = false
+                Task { await refresh(full: f) }
+            }
         }
         var ok = false
         var changed = false
@@ -434,7 +465,11 @@ final class Store: ObservableObject {
             }
         }
         if !loaded { loaded = true }
-        if ok { await loadAlongside(api) }
+        // The push stream's `tasks` (full: false) loads only the list; the to-dos, issues and Bots come with the polls.
+        if ok, full {
+            await loadAlongside(api)
+            fullAt = Date()
+        }
         #if DEBUG
         if UserDefaults.standard.string(forKey: "demoPair") != nil { return ok }
         #endif
