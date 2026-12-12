@@ -141,7 +141,7 @@ const clean = (s: string | undefined, max = 200) => {
 
 /** `gh auth status`: the login name, or null (not signed in, or another output). */
 export function ghLogin(out: string): string | null {
-  return out.match(/Logged in to github\.com (?:account|as) ([A-Za-z0-9-]{1,39})\b/)?.[1] ?? null;
+  return out.match(/Logged in to github\.com (?:account|as) ([A-Za-z0-9-]{1,39}(?:_[A-Za-z0-9]+)?)\b/)?.[1] ?? null;
 }
 
 /** `claude auth status` (JSON): signed in, and the account's email when it says. */

@@ -95,6 +95,7 @@ test('the scan: lines to what was found; only export files of a password manager
   assert.equal(typeof s.kit === 'object' && s.kit.connectors?.names.length, 2);
   assert.deepEqual(s.pwFiles.map((f) => f.name), ['Chrome Passwords.csv', 'bitwarden_export_20261201.json', '1PasswordExport-ABC.1pux']);
   assert.equal(ghLogin('Logged in to github.com as old-style (oauth_token)'), 'old-style');
+  assert.equal(ghLogin('  ✓ Logged in to github.com account alex-example_acme (keyring)'), 'alex-example_acme');
   assert.equal(ghLogin('You are not logged into any GitHub hosts.'), null);
   assert.deepEqual(claudeStatus('not json'), { loggedIn: null, email: null });
   assert.equal(kitNamesOf('none'), 'none');
