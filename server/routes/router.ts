@@ -161,14 +161,18 @@ export function jsonCachedBy(req: http.IncomingMessage, res: http.ServerResponse
 const BODY_LIMIT = 1024 * 1024;
 
 export async function readBody(req: http.IncomingMessage, limit = BODY_LIMIT): Promise<Record<string, unknown>> {
-  let raw = '';
+  const chunks: Buffer[] = [];
+  let bytes = 0;
   for await (const chunk of req) {
-    raw += chunk;
-    if (raw.length > limit) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+    bytes += buf.length;
+    if (bytes > limit) {
       req.destroy();
       throw new Error('The request is too large.');
     }
+    chunks.push(buf);
   }
+  const raw = Buffer.concat(chunks).toString('utf8');
   return raw ? JSON.parse(raw) : {};
 }
 
