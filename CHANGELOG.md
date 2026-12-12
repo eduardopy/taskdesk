@@ -4,7 +4,22 @@ What changed for the person who uses Taskdesk. Versions follow [semantic version
 
 ## Unreleased
 
+## 0.4.1 (2026-12-12)
+
 - Shared servers: folder checks (new task, terminal, webhook, folder picker) follow symlinks to where a folder really is, so a link in your home that points out of it counts as outside. The WhatsApp chat reads its threads.md only from inside your home. Reported by @PowerTonic.
+- Security: a task's internal session state, including the token its agent uses to reach Taskdesk, is no longer part of any answer or live update the service sends; on a server with several people, others who could read a task could see it before. Reported by Mohamed Elwan.
+- Shared servers: files a person controls (a folder's README for the Auto folder pick, media and attachments the messengers send, git metadata, uploads a message names, a bug report's screenshot) are read by the service without following a link out of place and without hanging on a special file. An upload named in a message reaches a task only when it belongs to the task's owner or to the person who wrote it.
+- Shared servers: only the person approves a command for their computer, moves a task there or turns on "Use my computer for tasks"; agents can no longer do it for them. Agents can no longer add people to a Bot's team. A note another task's agent sends with a next step is labelled as its note, and that agent cannot open side chats in someone's task. Inbox conversations show only to their owner.
+- Settings, providers, Claude accounts, protected connectors and the phone/browser notification lists keep a file that does not read (cut off, damaged) aside instead of saving over it and starting over.
+- Passwords: a vault whose name gives another vault's id is refused instead of replacing it.
+- The chat keeps the next event after an interrupted log write.
+- Codex and Antigravity: files dropped into a message are copied to the owner too, and a reply while such a turn works waits for the next turn.
+- A long sentence right after a file path no longer ends the turn.
+- An agent's request no longer becomes invalid when a tool's output is cut in the middle of an emoji.
+- Server browser: an out-of-memory kill ends one tab, not every Chrome.
+- Backups: `/srv/taskdesk/secrets` is backed up by default, and BACKUP_TIME accepts '07:30' and 7:30.
+- Inbox: Gmail threads a sync could not finish within its quota are kept for the next run.
+- Connectors: a fixed header of a catalog connector stays as it is; only secret ones become placeholders.
 
 ## 0.4.0 (2026-12-11)
 
